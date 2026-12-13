@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TAI — Tanque de Água Inteligente</title>
+<!-- Tipo de letra, MQTT sobre WebSockets e gráficos (carregados da Internet) -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5/500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5/600.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow-semi-condensed@5/600.css">
+<script>
+  // Modo noturno: escolhido no botão e guardado neste browser (sem escolha, segue o sistema)
+  try {
+    const t = localStorage.getItem('tanque-tema');
+    const escuro = t ? t === 'escuro' : matchMedia('(prefers-color-scheme: dark)').matches;
+    if (escuro) document.documentElement.dataset.tema = 'escuro';
+  } catch (e) { /* sem armazenamento */ }
+</script>
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root {
+    --fundo: #dfe1e2; --painel: #f5f6f6; --branco: #fff;
+    --linha: #b9bec2; --linha2: #d6d9dc;
+    --tinta: #1f2326; --tinta2: #5d646a;
+    --agua: #1c7fb5; --alarme: #c0322b; --aviso: #c98a00; --bom: #2f7d3a;
+    --contra: #fff;            /* texto em cima de fundos cheios (tinta) */
+    --campo: #fff;             /* fundo das caixas de texto */
+    --topo: #262b2f; --topo-texto: #eef0f1;
+    --px-linha: #5d646a; --px-agua: #a3a9ae;
+    --demo-fundo: #f3e3b3; --demo-texto: #4a3b10; --demo-linha: #d9c27c; --demo-botao: #8a7330;
+    --alerta-fundo: #f8e4e2; --alerta-linha: #e0a29d; --alerta-texto: #7a1c17;
+    /* gráficos */
+    --g-nivel: #1c7fb5; --g-nivel-fundo: rgba(28,127,181,.12); --g-liga: #c98a00; --g-desliga: #5d646a;
+    --g-bomba: rgba(31,35,38,.08); --g-temp: #3d454c; --g-temp-fundo: rgba(61,69,76,.07);
+    --g-grelha: rgba(31,35,38,.09); --g-texto: #5d646a;
+    color-scheme: light;
+    --letra: "Barlow", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --numeros: "Barlow Semi Condensed", "Barlow", system-ui, sans-serif;
+  }
+  /* Modo noturno */
+  html[data-tema="escuro"] {
+    --fundo: #181b1e; --painel: #22262a; --branco: #fff;
+    --linha: #3b4248; --linha2: #2f353a;
+    --tinta: #e3e6e9; --tinta2: #9aa2a9;
+    --agua: #4ea9dd; --alarme: #e5534b; --aviso: #e0a91b; --bom: #57b867;
+    --contra: #181b1e; --campo: #1b1f22;
+    --topo: #111315; --topo-texto: #e3e6e9;
+    --px-linha: #9aa2a9; --px-agua: #4d555c;
+    --demo-fundo: #3a3218; --demo-texto: #f0dfa8; --demo-linha: #5c4f22; --demo-botao: #b49a4a;
+    --alerta-fundo: #3b1f1d; --alerta-linha: #7a3530; --alerta-texto: #f6c9c5;
+    --g-nivel: #4ea9dd; --g-nivel-fundo: rgba(78,169,221,.14); --g-liga: #e0a91b; --g-desliga: #9aa2a9;
+    --g-bomba: rgba(227,230,233,.07); --g-temp: #c5cbd1; --g-temp-fundo: rgba(197,203,209,.06);
+    --g-grelha: rgba(227,230,233,.08); --g-texto: #9aa2a9;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--fundo); }
+  body { margin: 0; font-family: var(--letra); font-size: 16px; line-height: 1.45; color: var(--tinta); background: var(--fundo); }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--agua); outline-offset: 2px; }
+  h1, h2, h3 { margin: 0; font-weight: 600; }
+  .num { font-family: var(--numeros); font-variant-numeric: tabular-nums; }
+  .nota { color: var(--tinta2); font-size: 14px; margin: 6px 0 0; }
+
+  /* Botões */
+  .botao { border: 1px solid var(--tinta); background: transparent; border-radius: 3px; padding: 8px 15px; font-weight: 600; font-size: 15px; }
+  .botao:hover:not(:disabled) { background: rgba(31,35,38,.06); }
+  .botao.cheio { background: var(--tinta); color: var(--contra); }
+  .botao.cheio:hover:not(:disabled) { filter: brightness(1.2); }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+
+<!-- ======================= ECRÃ DE ARRANQUE ======================= -->
+<style>
+  .arranque { position: fixed; inset: 0; z-index: 50; overflow: auto; background: var(--painel); color: var(--tinta2); transition: opacity .45s ease; }
+  .arranque.a-sair { opacity: 0; pointer-events: none; }
+  .arr-conteudo { max-width: 600px; margin: 15vh auto 48px; padding: 0 24px; }
+  .pixel { display: block; width: 72px; height: 72px; margin-bottom: 34px; shape-rendering: crispEdges; }
+  .pixel .px-linha { fill: var(--px-linha); }
+  .pixel .px-agua { fill: var(--px-agua); transition: fill .3s; }
+  .pixel .px-cheio { fill: #38bdf8; opacity: 0; transition: opacity .3s .15s; }
+  .pixel .gota { fill: var(--px-linha); }
+  .arranque[data-estado="a-ligar"] .gota, .arranque[data-estado="procura"] .gota { animation: pingar 1.4s steps(10, end) infinite; }
+  .arranque[data-estado="entrar"] .px-agua { fill: #38bdf8; }
+  .arranque[data-estado="entrar"] .px-cheio { opacity: 1; }
+  .arranque[data-estado="entrar"] .gota, .arranque[data-estado="offline"] .gota, .arranque[data-estado="caiu"] .gota, .arranque[data-estado="broker-erro"] .gota { opacity: 0; }
+  @keyframes pingar { 0% { transform: translateY(0); opacity: 1; } 70% { transform: translateY(7px); opacity: 1; } 71%, 100% { transform: translateY(7px); opacity: 0; } }
+  .arr-conteudo h1 { font-size: 27px; font-weight: 500; line-height: 1.25; color: var(--tinta); margin-bottom: 14px; }
+  .arr-conteudo p { margin: 0 0 10px; }
+  .arr-conteudo ul { margin: 6px 0 0; padding-left: 22px; }
+  .arr-conteudo li { margin: 5px 0; }
+  .arr-codigo { margin-top: 20px !important; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; color: var(--tinta2); }
+  .arr-tempo { font-size: 14px; color: var(--tinta2); }
+  .arr-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 30px; }
+  .arr-acoes .espaco { flex: 1; }
+  .arr-pri { background: var(--agua); color: var(--contra); border: none; border-radius: 4px; padding: 9px 18px; font-weight: 600; font-size: 15px; }
+  .arr-pri:hover { filter: brightness(1.12); }
+  .arr-sec { background: transparent; border: 1px solid var(--linha); border-radius: 4px; padding: 8px 16px; font-weight: 600; font-size: 15px; color: var(--tinta); }
+  .arr-link { background: none; border: none; padding: 9px 2px; color: var(--agua); font-weight: 600; font-size: 15px; }
+  .arr-link:hover { text-decoration: underline; }
+  .arr-detalhes { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--linha2); font-size: 15px; }
+  .arr-detalhes dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 12px; }
+  .arr-detalhes dt { color: var(--tinta2); }
+  .arr-detalhes dd { margin: 0; color: var(--tinta); overflow-wrap: anywhere; }
+  .arr-detalhes .arr-link { margin-right: 18px; }
+</style>
+</head>
+<body>
+<div class="arranque" id="arranque" data-estado="a-ligar">
+  <div class="arr-conteudo">
+    <!-- Desenho em pixel: tanque com uma gota a cair -->
+    <svg class="pixel" viewBox="0 0 18 18" aria-hidden="true">
+      <g class="gota"><rect x="9" y="0" width="1" height="2"/><rect x="8" y="2" width="3" height="1"/><rect x="7" y="3" width="5" height="2"/><rect x="8" y="5" width="3" height="1"/></g>
+      <g class="px-linha">
+        <rect x="1" y="6" width="2" height="1"/><rect x="15" y="6" width="2" height="1"/>
+        <rect x="2" y="7" width="1" height="10"/><rect x="15" y="7" width="1" height="10"/>
+        <rect x="3" y="16" width="12" height="1"/>
+      </g>
+      <g class="px-cheio"><rect x="3" y="10" width="12" height="3"/></g>
+      <g class="px-agua"><rect x="3" y="13" width="2" height="1"/><rect x="6" y="13" width="3" height="1"/><rect x="10" y="13" width="2" height="1"/><rect x="13" y="13" width="2" height="1"/><rect x="3" y="14" width="12" height="2"/></g>
+    </svg>
+    <div aria-live="polite">
+      <h1 id="arr-titulo">A ligar ao servidor MQTT</h1>
+      <p id="arr-texto">Um momento.</p>
+    </div>
+    <div id="arr-dicas" hidden>
+      <p>Experimenta:</p>
+      <ul id="arr-lista"></ul>
+    </div>
+    <p class="arr-codigo" id="arr-codigo" hidden></p>
+    <p class="arr-tempo" id="arr-tempo"></p>
+    <div class="arr-acoes">
+      <button class="arr-pri" id="arr-tentar">Tentar de novo</button>
+      <button class="arr-sec" id="arr-def">Definições</button>
+      <span class="espaco"></span>
+      <button class="arr-link" id="arr-det" aria-expanded="false" aria-controls="arr-detalhes">Detalhes</button>
+    </div>
+    <div class="arr-detalhes" id="arr-detalhes" hidden>
+      <dl>
+        <dt>Servidor</dt><dd id="d-servidor">--</dd>
+        <dt>Prefixo</dt><dd id="d-prefixo">--</dd>
+        <dt>Ligação ao servidor</dt><dd id="d-broker">--</dd>
+        <dt>ESP32</dt><dd id="d-esp">--</dd>
+        <dt>Última leitura</dt><dd id="d-ultima">--</dd>
+      </dl>
+      <button class="arr-link" id="arr-entrar">Abrir o painel na mesma</button>
+      <button class="arr-link" id="arr-demo">Experimentar a demonstração</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= PAINEL ======================= -->
+<style>
+  .topo { background: var(--topo); color: var(--topo-texto); }
+  .topo-dentro { max-width: 1180px; margin: 0 auto; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
+  .nome { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
+  .nome strong { font-family: var(--numeros); font-size: 24px; letter-spacing: .02em; }
+  .nome span { color: #b7bdc2; font-size: 15px; }
+  .ligacao { display: flex; align-items: center; gap: 8px; font-size: 15px; color: #d5d9dc; }
+  .ligacao::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #7d858b; flex: none; }
+  .ligacao.ok::before { background: #4fbf65; }
+  .ligacao.aviso::before { background: #e0a91b; }
+  .ligacao.erro::before { background: #e5534b; }
+  .topo .botao { border-color: #8f979d; color: #eef0f1; padding: 6px 13px; }
+  .topo .botao:hover:not(:disabled) { background: rgba(255,255,255,.08); }
+  .botao-tema { display: inline-flex; align-items: center; gap: 7px; }
+  .botao-tema svg { fill: currentColor; stroke: currentColor; }
+  .botao-tema .ic-lua { stroke: none; }
+  .botao-tema .ic-sol, html[data-tema="escuro"] .botao-tema .ic-lua { display: none; }
+  html[data-tema="escuro"] .botao-tema .ic-sol { display: inline; }
+  .barra-demo { background: var(--demo-fundo); color: var(--demo-texto); border-bottom: 1px solid var(--demo-linha); }
+  .barra-demo .topo-dentro { padding: 8px 16px; gap: 8px 14px; font-size: 15px; }
+  .barra-demo span { margin-right: auto; }
+  .barra-demo .botao { border-color: var(--demo-botao); padding: 5px 12px; font-size: 14px; }
+
+  .pagina { max-width: 1180px; margin: 0 auto; padding: 18px 16px 30px; }
+  .painel { background: var(--painel); border: 1px solid var(--linha); border-radius: 4px; padding: 16px 18px; }
+  .painel-topo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 12px; }
+  .painel h2 { font-size: 18px; }
+  .fonte { color: var(--tinta2); font-size: 14px; }
+
+  .alerta { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 10px 14px; border: 1px solid var(--alerta-linha); background: var(--alerta-fundo); color: var(--alerta-texto); border-radius: 4px; font-weight: 600; }
+  .alerta::before { content: ""; width: 10px; height: 10px; background: var(--alarme); flex: none; }
+
+  .grelha { display: grid; grid-template-columns: minmax(270px, 340px) 1fr; gap: 16px; margin-bottom: 16px; align-items: start; }
+  .coluna { display: grid; gap: 16px; }
+
+  /* ---- Tanque: exatamente como na versão 1 ---- */
+  .tanque { position: relative; height: 300px; width: min(230px, 100%); margin: 4px auto 0; border: 2px solid #2b3c63; border-top-color: transparent; border-radius: 6px 6px 24px 24px; background: linear-gradient(#0c1426, #0a1120); overflow: hidden; color: #e6edf7; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.4; }
+  .agua { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(180deg, rgba(56,189,248,.92), rgba(2,132,199,.8)); transition: height .9s ease, background .4s; }
+  .agua::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: rgba(186,230,253,.95); }
+  .agua.baixo { background: linear-gradient(180deg, rgba(245,158,11,.9), rgba(217,119,6,.75)); }
+  .agua.baixo::before { background: rgba(253,230,138,.95); }
+  .marca-nivel { position: absolute; left: 0; right: 0; border-top: 1px dashed rgba(230,237,247,.4); z-index: 2; transition: bottom .4s; }
+  .marca-nivel span { position: absolute; right: 6px; top: -10px; font-size: 11px; color: #cbd5e1; background: rgba(11,18,32,.75); padding: 1px 6px; border-radius: 6px; }
+  .marca-nivel.maximo { border-top-color: rgba(239,68,68,.7); }
+  .marca-nivel.maximo span { left: 6px; right: auto; color: #fecaca; }
+  .nivel-txt { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; z-index: 3; text-shadow: 0 2px 10px rgba(0,0,0,.55); }
+  .nivel-txt strong { font-size: 48px; font-weight: 800; letter-spacing: -.02em; }
+  .nivel-txt small { font-size: 18px; color: #dbeafe; }
+  .nivel-txt .vol { margin-top: 2px; font-size: 16px; font-weight: 650; color: #e0f2fe; }
+  /* ---- fim do tanque ---- */
+
+  .medidas { margin: 16px 0 0; display: grid; grid-template-columns: 1fr auto; font-size: 15px; }
+  .medidas dt, .medidas dd { padding: 6px 0; border-top: 1px solid var(--linha2); }
+  .medidas dt { color: var(--tinta2); }
+  .medidas dd { margin: 0; text-align: right; font-family: var(--numeros); font-variant-numeric: tabular-nums; font-size: 17px; }
+
+  .leituras { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .leitura { padding: 2px 16px 2px 0; }
+  .leitura + .leitura { padding-left: 16px; border-left: 1px solid var(--linha2); }
+  .leitura h3 { font-size: 15px; font-weight: 500; color: var(--tinta2); }
+  .valor { font-family: var(--numeros); font-variant-numeric: tabular-nums; font-size: 36px; line-height: 1.15; margin-top: 2px; }
+  .valor small { font-family: var(--letra); font-size: 16px; color: var(--tinta2); margin-left: 4px; }
+
+  /* Bomba: símbolo de esquema hidráulico (P&ID) */
+  .bomba-topo { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .simbolo { width: 132px; height: 44px; flex: none; }
+  .simbolo .tubo { stroke: var(--px-agua); stroke-width: 3; fill: none; }
+  .simbolo .seta-tubo { fill: var(--px-agua); }
+  .simbolo .corpo { stroke: var(--tinta); stroke-width: 2.5; fill: var(--painel); }
+  .simbolo .triangulo { fill: none; stroke: var(--tinta); stroke-width: 2.5; stroke-linejoin: round; }
+  .simbolo.on .corpo { fill: var(--tinta); }
+  .simbolo.on .triangulo { fill: var(--painel); stroke: var(--painel); }
+  .simbolo.on .tubo { stroke: var(--agua); stroke-dasharray: 7 5; animation: escoar .6s linear infinite; }
+  .simbolo.on .seta-tubo { fill: var(--agua); }
+  @keyframes escoar { to { stroke-dashoffset: -12; } }
+  .estado-bomba { font-family: var(--numeros); font-size: 32px; line-height: 1.1; }
+  .motivo { margin: 10px 0 0; min-height: 22px; font-size: 15px; }
+  .eta { margin: 2px 0 0; font-size: 15px; color: var(--agua); font-weight: 500; }
+
+  .modo-linha { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+  .modo-linha > span { color: var(--tinta2); font-size: 15px; }
+  .seg { display: inline-flex; border: 1px solid var(--tinta); border-radius: 3px; overflow: hidden; }
+  .seg button { background: transparent; border: none; padding: 7px 16px; font-weight: 600; font-size: 15px; }
+  .seg button + button { border-left: 1px solid var(--tinta); }
+  .seg button.ativo { background: var(--tinta); color: var(--contra); }
+
+  .sub-modos { margin-top: 14px; }
+  .separadores { display: flex; gap: 2px; border-bottom: 1px solid var(--linha); flex-wrap: wrap; }
+  .separadores button { background: none; border: none; border-bottom: 3px solid transparent; margin-bottom: -1px; padding: 7px 12px 6px; font-weight: 500; font-size: 15px; color: var(--tinta2); }
+  .separadores button.ativo { color: var(--tinta); border-bottom-color: var(--tinta); font-weight: 600; }
+  .sep-painel { padding: 12px 0 2px; }
+  .campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+  .campos label { font-size: 14px; color: var(--tinta2); }
+  .campos input, dialog input { display: block; width: 100%; margin-top: 4px; padding: 7px 10px; border: 1px solid var(--linha); border-radius: 3px; background: var(--campo); color: var(--tinta); font-family: var(--numeros); font-size: 17px; }
+  .sep-painel input[type=range] { width: 100%; margin: 6px 0 10px; accent-color: var(--tinta); }
+  .sep-painel .botoes { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+  .erro-cfg { color: var(--alarme); font-size: 14px; margin: 8px 0 0; }
+  .erro-cfg:empty { display: none; }
+  .btn-bomba { width: 100%; margin-top: 16px; padding: 13px; border: none; border-radius: 3px; font-size: 17px; font-weight: 600; }
+  .btn-bomba.ligar { background: var(--tinta); color: var(--contra); }
+  .btn-bomba.desligar { background: var(--alarme); color: var(--branco); }
+  .btn-bomba:hover:not(:disabled) { filter: brightness(1.15); }
+
+  .graficos { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 16px; }
+  .legenda { display: flex; gap: 14px; flex-wrap: wrap; color: var(--tinta2); font-size: 14px; }
+  .legenda i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; margin-right: 6px; vertical-align: middle; }
+  .legenda i.tracejado { border-top-style: dashed; }
+  .legenda i.faixa { height: 10px; border: none; background: var(--g-bomba); outline: 1px solid var(--linha2); }
+  .legenda .l-nivel { border-color: var(--g-nivel); }
+  .legenda .l-liga { border-color: var(--g-liga); }
+  .legenda .l-desliga { border-color: var(--g-desliga); }
+  .g-area { position: relative; height: 240px; }
+  .sem-graficos { display: grid; place-items: center; height: 100%; text-align: center; color: var(--tinta2); }
+
+  #eventos { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; font-size: 15px; }
+  #eventos li { display: grid; grid-template-columns: 10px 76px 1fr; align-items: baseline; gap: 10px; padding: 6px 0; border-top: 1px solid var(--linha2); }
+  #eventos li::before { content: ""; width: 8px; height: 8px; background: var(--px-agua); align-self: start; margin-top: 7px; }
+  #eventos li.ok::before { background: var(--bom); }
+  #eventos li.aviso::before { background: var(--aviso); }
+  #eventos li.erro::before { background: var(--alarme); }
+  #eventos time { color: var(--tinta2); font-family: var(--numeros); font-variant-numeric: tabular-nums; }
+  #eventos .vazio { display: block; color: var(--tinta2); }
+  #eventos .vazio::before { display: none; }
+
+  footer { margin-top: 20px; color: var(--tinta2); font-size: 14px; }
+  footer p { margin: 4px 0; }
+  code { font-size: 13px; background: var(--linha2); padding: 1px 5px; border-radius: 2px; white-space: nowrap; display: inline-block; margin: 2px 0; }
+
+  @media (max-width: 860px) {
+    .grelha, .graficos { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 520px) {
+    .nome span { display: none; }
+    .ligacao { order: 3; width: 100%; font-size: 14px; }
+    #btn-tema-txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .botao-tema { padding: 8px 10px !important; }
+    .painel { padding: 14px; }
+    .valor { font-size: 28px; }
+    .leitura { padding-right: 8px; }
+    .leitura + .leitura { padding-left: 10px; }
+    .leitura h3 { font-size: 13px; }
+  }
+</style>
+
+<header class="topo">
+  <div class="topo-dentro">
+    <div class="nome"><strong>TAI</strong><span>Tanque de Água Inteligente</span></div>
+    <div class="ligacao" id="ligacao">A ligar ao servidor</div>
+    <button class="botao botao-tema" id="btn-tema" aria-pressed="false">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path class="ic-lua" d="M14.5 13.2A6.5 6.5 0 0 1 6.8 3.5a6.5 6.5 0 1 0 7.7 9.7z"/><g class="ic-sol"><circle cx="10" cy="10" r="3.6"/><path d="M10 1.5v2.4M10 16.1v2.4M1.5 10h2.4M16.1 10h2.4M4 4l1.7 1.7M14.3 14.3L16 16M4 16l1.7-1.7M14.3 5.7L16 4" stroke-width="1.6" stroke-linecap="round"/></g></svg>
+      <span id="btn-tema-txt">Modo noturno</span>
+    </button>
+    <button class="botao" id="btn-def">Definições</button>
+  </div>
+</header>
+<div class="barra-demo" id="barra-demo" hidden>
+  <div class="topo-dentro">
+    <span>Demonstração: os valores são simulados no browser, sem ESP32.</span>
+    <button class="botao" id="btn-falha">Simular falha do ESP32</button>
+    <button class="botao" id="b-demo">Sair da demonstração</button>
+  </div>
+</div>
+
+<div class="pagina" id="pagina">
+  <div class="alerta" id="alerta" role="alert" hidden><span id="alerta-txt"></span></div>
+
+  <main class="grelha">
+    <section class="painel">
+      <div class="painel-topo"><h2>Nível da água</h2><span class="fonte">ultrassom HC-SR04</span></div>
+      <div class="tanque" aria-label="Nível do tanque">
+        <div class="agua" id="agua"></div>
+        <div class="marca-nivel maximo" id="m-min"><span></span></div>
+        <div class="marca-nivel" id="m-desl"><span></span></div>
+        <div class="marca-nivel" id="m-lig"><span></span></div>
+        <div class="nivel-txt"><div><strong id="v-nivel">--</strong><small>%</small></div><div class="vol"><span id="v-lit">--</span> L · <span id="v-alt">--</span> cm</div></div>
+      </div>
+      <dl class="medidas">
+        <dt>Altura da água</dt><dd><span id="v-alt2">--</span> cm</dd>
+        <dt>Volume</dt><dd><span id="v-lit2">--</span> de <span id="v-cap">14</span> L</dd>
+        <dt>Distância ao sensor</dt><dd><span id="v-dist">--</span> cm</dd>
+      </dl>
+    </section>
+
+    <div class="coluna">
+      <section class="painel leituras">
+        <div class="leitura">
+          <h3>Temperatura</h3>
+          <div class="valor"><span id="v-temp">--</span><small>°C</small></div>
+          <p class="nota">DS18B20</p>
+        </div>
+        <div class="leitura">
+          <h3>Sinal Wi-Fi</h3>
+          <div class="valor"><span id="v-rssi">--</span><small>dBm</small></div>
+          <p class="nota" id="v-rssi-txt">--</p>
+        </div>
+        <div class="leitura">
+          <h3>Ligado há</h3>
+          <div class="valor" id="v-uptime">--</div>
+          <p class="nota">ESP32, desde o arranque</p>
+        </div>
+      </section>
+
+      <section class="painel">
+        <div class="painel-topo"><h2>Bomba</h2><span class="fonte">DC-808, esvazia o tanque</span></div>
+        <div class="bomba-topo">
+          <svg class="simbolo" id="simbolo" viewBox="0 0 132 44" aria-hidden="true">
+            <path class="tubo" d="M38 22 H122"/>
+            <path class="seta-tubo" d="M120 15 L131 22 L120 29 Z"/>
+            <circle class="corpo" cx="22" cy="22" r="17"/>
+            <path class="triangulo" d="M15 12 L32 22 L15 32 Z"/>
+          </svg>
+          <div class="estado-bomba" id="e-bomba">--</div>
+        </div>
+        <p class="motivo" id="motivo"></p>
+        <p class="eta" id="eta" hidden></p>
+
+        <div class="modo-linha">
+          <span>Modo</span>
+          <div class="seg" role="group" aria-label="Modo de funcionamento">
+            <button id="m-auto" aria-pressed="false">Automático</button><button id="m-manual" aria-pressed="false">Manual</button>
+          </div>
+        </div>
+
+        <div class="sub-modos" id="sub-modos" hidden>
+          <div class="separadores" role="group" aria-label="Opções do modo automático">
+            <button id="s-faixa" aria-pressed="false">Entre limites</button><button id="s-alvo" aria-pressed="false">Nível alvo</button>
+          </div>
+          <div class="sep-painel" id="p-faixa">
+            <div class="campos">
+              <label>Liga a partir de (%)<input type="number" id="f-lig" min="10" max="100" step="1" value="90"></label>
+              <label>Desliga em (%)<input type="number" id="f-desl" min="5" max="95" step="1" value="20"></label>
+            </div>
+            <p class="nota" id="f-info"></p>
+            <div class="botoes">
+              <button class="botao cheio" id="f-aplicar">Usar estes limites</button>
+              <button class="botao" id="f-padrao">Repor padrão (90% e 20%)</button>
+            </div>
+            <p class="erro-cfg" id="f-erro" role="alert"></p>
+          </div>
+          <div class="sep-painel" id="p-alvo" hidden>
+            <label class="nota" for="a-slider" style="display:block;margin:0">Nível a manter. A bomba esvazia até lá e volta a ligar se a água subir 3% acima.</label>
+            <input type="range" id="a-slider" min="5" max="97" step="1" value="90">
+            <div class="campos">
+              <label>Nível (%)<input type="number" id="a-pct" min="5" max="97" step="1" value="90"></label>
+              <label>Volume (L)<input type="number" id="a-lit" min="0" step="0.1" value="12.6"></label>
+              <label>Altura (cm)<input type="number" id="a-cm" min="0" step="0.1" value="16.2"></label>
+            </div>
+            <p class="nota" id="a-info"></p>
+            <div class="botoes">
+              <button class="botao cheio" id="a-aplicar">Usar este nível</button>
+              <button class="botao" id="a-padrao">Repor padrão (90%)</button>
+            </div>
+            <p class="erro-cfg" id="a-erro" role="alert"></p>
+          </div>
+        </div>
+
+        <button class="btn-bomba ligar" id="btn-bomba" disabled>Ligar bomba</button>
+        <p class="nota" id="dica"></p>
+      </section>
+    </div>
+  </main>
+
+  <section class="graficos">
+    <div class="painel">
+      <div class="painel-topo">
+        <h2>Nível nos últimos 10 minutos</h2>
+        <div class="legenda">
+          <span><i class="l-nivel"></i>nível (%)</span>
+          <span><i class="tracejado l-liga"></i>liga</span>
+          <span><i class="tracejado l-desliga"></i>desliga</span>
+          <span><i class="faixa"></i>bomba ligada</span>
+        </div>
+      </div>
+      <div class="g-area"><canvas id="g-nivel"></canvas></div>
+    </div>
+    <div class="painel">
+      <div class="painel-topo"><h2>Temperatura (°C)</h2></div>
+      <div class="g-area"><canvas id="g-temp"></canvas></div>
+    </div>
+  </section>
+
+  <section class="painel">
+    <div class="painel-topo">
+      <h2>Registo</h2>
+      <button class="botao" id="btn-csv" title="Descarrega as leituras desta sessão para abrir no Excel">Exportar leituras (CSV)</button>
+    </div>
+    <ul id="eventos"><li class="vazio">Ainda sem eventos.</li></ul>
+  </section>
+
+  <footer>
+    <p>Projeto I, LEEC, FCTUC. Feito por Bernardo Mendonça e Gonçalo Costa.</p>
+    <p id="rodape"></p>
+  </footer>
+</div>
+
+<!-- ======================= DEFINIÇÕES ======================= -->
+<style>
+  dialog { background: var(--painel); color: var(--tinta); border: 1px solid var(--linha); border-radius: 4px; padding: 22px; width: min(520px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(10,12,14,.6); }
+  dialog h2 { font-size: 21px; margin-bottom: 16px; }
+  dialog label { display: block; font-size: 15px; color: var(--tinta2); margin-bottom: 12px; }
+  dialog input { font-family: var(--letra); font-size: 16px; }
+  .duas { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .acoes { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  .acoes .espaco { flex: 1; }
+</style>
+<dialog id="dlg-def">
+  <form id="f-def">
+    <h2>Ligação ao servidor MQTT</h2>
+    <label>Endereço do broker (WebSocket seguro)
+      <input id="i-url" required placeholder="wss://broker.hivemq.com:8884/mqtt" spellcheck="false">
+    </label>
+    <label>Prefixo dos tópicos, igual ao PREFIXO do ESP32
+      <input id="i-prefixo" required spellcheck="false">
+    </label>
+    <div class="duas">
+      <label>Utilizador <input id="i-user" autocomplete="username" spellcheck="false"></label>
+      <label>Password <input id="i-pass" type="password" autocomplete="current-password"></label>
+    </div>
+    <p class="nota">Utilizador e password só fazem falta no HiveMQ Cloud e ficam guardados apenas neste browser. No broker público, deixa-os vazios.</p>
+    <div class="acoes">
+      <button type="button" class="botao" id="btn-demo">Ver a demonstração</button>
+      <span class="espaco"></span>
+      <button type="button" class="botao" id="btn-cancelar">Cancelar</button>
+      <button type="submit" class="botao cheio">Guardar e ligar</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(() => {
+  'use strict';
+
+  // ===================== CONFIGURAÇÃO =====================
+  const PADRAO = {
+    url: 'wss://broker.hivemq.com:8884/mqtt',
+    prefixo: 'tai-fctuc-4821',      // tem de ser igual ao PREFIXO do ESP32
+    user: '',
+    pass: ''
+  };
+  const MAX_PONTOS = 300;            // pontos visíveis nos gráficos (~10 min a 2 s)
+  const SEM_DADOS_MS = 10000;        // sem telemetria há mais de 10 s -> aviso
+
+  const $ = (id) => document.getElementById(id);
+  function lerCfg() {
+    try { return Object.assign({}, PADRAO, JSON.parse(localStorage.getItem('tanque-cfg') || '{}')); }
+    catch (e) { return Object.assign({}, PADRAO); }
+  }
+  function gravarCfg(c) { try { localStorage.setItem('tanque-cfg', JSON.stringify(c)); } catch (e) { /* sem armazenamento */ } }
+  let cfg = lerCfg();
+  const T = (s) => `${cfg.prefixo}/${s}`;
+
+  // ===================== ESTADO =====================
+  const est = {
+    broker: 'desligado',      // desligado | a ligar | ligado | erro
+    demo: false,
+    espOnline: null,          // null = ainda não sabemos
+    bomba: null, modo: null, motivo: '',
+    lim: { ligar: 90, desligar: 20, minimo: 5, alerta: 95 },
+    alvo: null, aviso: '', volTotal: 14, altTotal: 18,
+    tel: null, ultimaTel: 0,
+    pendente: null
+  };
+  let transporte = null;      // { publish(topico, msg), end() } — MQTT real ou simulador
+  let ultimoAlarme = '';
+  let uiSub = null;
+  // Ecrã de arranque: fica à frente do painel até o ESP32 estar online
+  const arr = { painel: false, forcar: false, jaOnline: false, inicio: Date.now(), brokerOk: 0, brokerLigou: 0,
+                estado: null, estadoDesde: Date.now(), aSair: null, detalhes: false };           // separador do modo manual escolhido no ecrã (null = segue o modo do ESP32)
+  const historico = [];
+
+  const num = (v) => (typeof v === 'number' && isFinite(v)) ? v : null;
+  const fmt = (v, casas) => num(v) === null ? '--'
+    : v.toLocaleString('pt-PT', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+  const limitar = (v, a, b) => Math.min(b, Math.max(a, v));
+
+  // ===================== GRÁFICOS =====================
+  const temGraficos = typeof Chart !== 'undefined';
+  let gNivel, gTemp;
+  const cor = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  if (temGraficos) {
+    Chart.defaults.color = cor('--g-texto');
+    Chart.defaults.font.family = '"Barlow", system-ui, sans-serif';
+    Chart.defaults.font.size = 13;
+    const grelha = cor('--g-grelha');
+    const linhaRef = (cor) => ({ data: [], borderColor: cor, borderWidth: 1.5, borderDash: [5, 5], pointRadius: 0, fill: false, tension: 0, ref: true });
+    const criar = (id, datasets, eixoY) => new Chart($(id), {
+      type: 'line',
+      data: { labels: [], datasets },
+      options: {
+        animation: false, responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        elements: { point: { radius: 0, hoverRadius: 4 }, line: { tension: .3, borderWidth: 2 } },
+        scales: {
+          x: { ticks: { maxTicksLimit: 7, maxRotation: 0 }, grid: { color: grelha } },
+          y: Object.assign({ grid: { color: grelha } }, eixoY)
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: { filter: (item) => !item.dataset.ref }
+        }
+      }
+    });
+    gNivel = criar('g-nivel', [
+      { label: 'Nível (%)', data: [], borderColor: cor('--g-nivel'), backgroundColor: cor('--g-nivel-fundo'), fill: 'origin', order: 1 },
+      Object.assign(linhaRef(cor('--g-liga')), { label: 'Liga' }),
+      Object.assign(linhaRef(cor('--g-desliga')), { label: 'Desliga' }),
+      { label: 'Bomba', data: [], stepped: true, borderWidth: 0, pointRadius: 0, fill: 'origin', backgroundColor: cor('--g-bomba'), order: 5, ref: true }
+    ], { min: 0, max: 100 });
+    gTemp = criar('g-temp', [
+      { label: 'Temperatura (°C)', data: [], borderColor: cor('--g-temp'), backgroundColor: cor('--g-temp-fundo'), fill: 'origin' }
+    ], { suggestedMin: 15, suggestedMax: 30 });
+  } else {
+    ['g-nivel', 'g-temp'].forEach((id) => {
+      $(id).parentElement.innerHTML = '<div class="sem-graficos">Não foi possível carregar o Chart.js.<br>Verifica a ligação à Internet e recarrega a página.</div>';
+    });
+  }
+
+  // ===================== MODO NOTURNO =====================
+  function coresGraficos() {
+    if (!temGraficos) return;
+    Chart.defaults.color = cor('--g-texto');
+    [gNivel, gTemp].forEach((g) => {
+      ['x', 'y'].forEach((k) => {
+        const e = g.options.scales[k];
+        e.grid.color = cor('--g-grelha');
+        e.ticks = Object.assign(e.ticks || {}, { color: cor('--g-texto') });
+      });
+    });
+    const [n, l, d, b] = gNivel.data.datasets;
+    n.borderColor = cor('--g-nivel'); n.backgroundColor = cor('--g-nivel-fundo');
+    l.borderColor = cor('--g-liga'); d.borderColor = cor('--g-desliga'); b.backgroundColor = cor('--g-bomba');
+    const t = gTemp.data.datasets[0];
+    t.borderColor = cor('--g-temp'); t.backgroundColor = cor('--g-temp-fundo');
+    gNivel.update('none'); gTemp.update('none');
+  }
+  function mostrarTema() {
+    const escuro = document.documentElement.dataset.tema === 'escuro';
+    $('btn-tema').setAttribute('aria-pressed', String(escuro));
+    $('btn-tema-txt').textContent = escuro ? 'Modo diurno' : 'Modo noturno';
+    $('btn-tema').title = escuro ? 'Voltar ao modo diurno' : 'Mudar para o modo noturno';
+  }
+  $('btn-tema').addEventListener('click', () => {
+    const escuro = document.documentElement.dataset.tema !== 'escuro';
+    if (escuro) document.documentElement.dataset.tema = 'escuro'; else delete document.documentElement.dataset.tema;
+    try { localStorage.setItem('tanque-tema', escuro ? 'escuro' : 'claro'); } catch (e) { /* sem armazenamento */ }
+    mostrarTema();
+    coresGraficos();
+  });
+  mostrarTema();
+
+  function adicionarPonto(d) {
+    const agora = new Date();
+    historico.push({ t: agora, nivel: num(d.nivel), litros: num(d.litros), altura: num(d.altura), temp: num(d.temp), bomba: !!d.bomba });
+    if (historico.length > 20000) historico.shift();
+    if (!temGraficos) return;
+    const hora = agora.toLocaleTimeString('pt-PT');
+    const juntar = (g, valores) => {
+      g.data.labels.push(hora);
+      valores.forEach((v, i) => g.data.datasets[i].data.push(v));
+      if (g.data.labels.length > MAX_PONTOS) {
+        g.data.labels.shift();
+        g.data.datasets.forEach((ds) => ds.data.shift());
+      }
+      g.update('none');
+    };
+    juntar(gNivel, [num(d.nivel), est.lim.ligar, est.lim.desligar, d.bomba ? 100 : 0]);
+    juntar(gTemp, [num(d.temp)]);
+  }
+
+  function limparGraficos() {
+    historico.length = 0;
+    if (!temGraficos) return;
+    [gNivel, gTemp].forEach((g) => { g.data.labels = []; g.data.datasets.forEach((ds) => { ds.data = []; }); g.update('none'); });
+  }
+
+  // ===================== REGISTO DE EVENTOS =====================
+  function registar(texto, tipo) {
+    const ul = $('eventos');
+    const vazio = ul.querySelector('.vazio');
+    if (vazio) vazio.remove();
+    const li = document.createElement('li');
+    if (tipo) li.className = tipo;
+    const t = document.createElement('time');
+    t.textContent = new Date().toLocaleTimeString('pt-PT');
+    li.append(t, document.createTextNode(texto));
+    ul.prepend(li);
+    while (ul.children.length > 80) ul.lastChild.remove();
+  }
+
+  // ===================== MENSAGENS RECEBIDAS =====================
+  function receber(topico, texto) {
+    if (topico === T('status')) {
+      const online = texto.trim() === 'online';
+      if (est.espOnline !== null && est.espOnline !== online) registar(online ? 'ESP32 ligado' : 'ESP32 desligou-se', online ? 'ok' : 'erro');
+      else if (est.espOnline === null && online) registar('ESP32 ligado', 'ok');
+      est.espOnline = online;
+      if (online) arr.jaOnline = true;
+      if (!online) est.pendente = null;
+
+    } else if (topico === T('estado')) {
+      let e;
+      try { e = JSON.parse(texto); } catch (err) { return; }
+      const bomba = !!e.bomba;
+      const motivo = e.motivo || '';
+      if (est.bomba !== null && bomba !== est.bomba) {
+        registar(`Bomba ${bomba ? 'LIGADA' : 'DESLIGADA'}: ${motivo}`, bomba ? 'ok' : '');
+      } else if (motivo !== est.motivo && /^(Bloqueada|Proteção)/.test(motivo)) {
+        registar(motivo, 'aviso');
+      }
+      if (est.modo !== null && e.modo && e.modo !== est.modo) registar(`Modo ${e.modo}`);
+      const modoMudou = e.modo && e.modo !== est.modo;
+      if (modoMudou) uiSub = null;                                    // o ESP32 mudou de modo: o ecrã segue-o
+      est.bomba = bomba;
+      est.modo = e.modo || est.modo;
+      est.motivo = motivo;
+      ['ligar', 'desligar', 'minimo', 'alerta'].forEach((k) => { if (num(e[k]) !== null) est.lim[k] = e[k]; });
+      est.alvo = num(e.alvo);
+      if (num(e.volTotal) !== null) est.volTotal = e.volTotal;
+      if (num(e.altTotal) !== null) est.altTotal = e.altTotal;
+      const aviso = e.aviso || '';
+      if (aviso && aviso !== est.aviso) registar(aviso, 'aviso');
+      est.aviso = aviso;
+      est.pendente = null;
+      if (modoMudou || (e.modo === 'FAIXA' && !uiSub)) { if (est.modo === 'ALVO') prefillAlvo(); else if (est.modo !== 'MANUAL') prefillFaixa(); }
+
+    } else if (topico === T('telemetria')) {
+      let d;
+      try { d = JSON.parse(texto); } catch (err) { return; }
+      est.tel = d;
+      est.ultimaTel = Date.now();
+      if (est.espOnline === null) est.espOnline = true;
+      if (est.espOnline) arr.jaOnline = true;
+      if (est.bomba === null && typeof d.bomba === 'boolean') est.bomba = d.bomba;
+      if (est.modo === null && d.modo) est.modo = d.modo;
+      const alarme = d.alarme || '';
+      if (alarme && alarme !== ultimoAlarme) registar('Alarme: ' + alarme, 'erro');
+      ultimoAlarme = alarme;
+      adicionarPonto(d);
+    }
+    render();
+  }
+
+  // ===================== COMANDOS =====================
+  function enviar(sub, msg) {
+    if (!transporte) return;
+    transporte.publish(T(sub), msg);
+    const p = est.pendente = { desde: Date.now() };
+    render();
+    setTimeout(() => {
+      if (est.pendente === p) {
+        est.pendente = null;
+        registar('O ESP32 não respondeu ao comando', 'aviso');
+        render();
+      }
+    }, 6000);
+  }
+  $('btn-bomba').addEventListener('click', () => enviar('bomba/cmd', est.bomba ? 'OFF' : 'ON'));
+  // Automático = AUTO (padrão 90/20), FAIXA (limites escolhidos) ou ALVO (um nível). Manual = só o botão.
+  const PADRAO_LIGA = 90, PADRAO_DESLIGA = 20, PADRAO_ALVO = 90;
+  const automatico = () => est.modo !== null && est.modo !== 'MANUAL';
+  $('m-auto').addEventListener('click', () => { uiSub = null; if (!automatico()) enviar('modo/cmd', 'AUTO'); });
+  $('m-manual').addEventListener('click', () => { uiSub = null; if (est.modo !== 'MANUAL') enviar('modo/cmd', 'MANUAL'); });
+
+  // --- Opções do modo manual: Direto / Faixa liga-desliga / Nível alvo ---
+  const subAtual = () => uiSub || (est.modo === 'ALVO' ? 'alvo' : 'faixa');
+  const litrosDe = (p) => p / 100 * est.volTotal;
+  const cmDe = (p) => p / 100 * est.altTotal;
+  const lerNum = (id) => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : NaN; };
+
+  function erroFaixa() {
+    const l = lerNum('f-lig'), d = lerNum('f-desl'), min = est.lim.minimo;
+    if (isNaN(l) || isNaN(d)) return 'Indica os dois níveis.';
+    if (d < min) return `O nível de desligar tem de ser pelo menos ${min}% (proteção contra funcionar a seco).`;
+    if (l > 100) return 'O nível de ligar não pode passar de 100%.';
+    if (l - d < 5) return 'O nível de ligar tem de ser pelo menos 5% acima do de desligar.';
+    return '';
+  }
+  function infoFaixa() {
+    const l = lerNum('f-lig'), d = lerNum('f-desl');
+    $('f-info').textContent = isNaN(l) || isNaN(d) ? '' :
+      `Liga com ${fmt(litrosDe(l), 1)} L (${fmt(cmDe(l), 1)} cm) e desliga com ${fmt(litrosDe(d), 1)} L (${fmt(cmDe(d), 1)} cm). Cada ciclo tira ${fmt(litrosDe(l - d), 1)} L.`;
+    $('f-erro').textContent = '';
+  }
+  function prefillFaixa() {
+    const ref = est.modo === 'FAIXA' || est.modo === 'AUTO' ? est.lim : { ligar: PADRAO_LIGA, desligar: PADRAO_DESLIGA };
+    $('f-lig').value = ref.ligar; $('f-desl').value = ref.desligar;
+    infoFaixa();
+  }
+  function infoAlvo() {
+    const p = lerNum('a-pct'), n = num((est.tel || {}).nivel);
+    let t = '';
+    if (!isNaN(p) && n !== null) {
+      t = n > p ? `Vai tirar ≈ ${fmt(litrosDe(n - p), 1)} L (de ${fmt(n, 0)}% para ${fmt(p, 0)}%). Depois mantém o nível: volta a esvaziar se subir acima de ${fmt(p + 3, 0)}%.`
+                : `O nível atual (${fmt(n, 0)}%) já está abaixo do alvo. A bomba só esvazia, por isso fica parada até a água subir acima de ${fmt(p + 3, 0)}%.`;
+    }
+    $('a-info').textContent = t;
+  }
+  function definirAlvo(pct) {              // sincroniza slider, % , litros e cm
+    $('a-erro').textContent = '';
+    $('a-slider').value = pct; $('a-pct').value = +pct.toFixed(1);
+    $('a-lit').value = +litrosDe(pct).toFixed(1); $('a-cm').value = +cmDe(pct).toFixed(1);
+    infoAlvo();
+  }
+  function prefillAlvo() {
+    const n = num((est.tel || {}).nivel);
+    definirAlvo(est.modo === 'ALVO' && est.alvo !== null ? est.alvo : PADRAO_ALVO);
+  }
+  $('s-faixa').addEventListener('click', () => { uiSub = 'faixa'; prefillFaixa(); render(); });
+  $('s-alvo').addEventListener('click', () => { uiSub = 'alvo'; prefillAlvo(); render(); });
+  ['f-lig', 'f-desl'].forEach((id) => $(id).addEventListener('input', infoFaixa));
+  $('f-aplicar').addEventListener('click', () => {
+    const e = erroFaixa();
+    $('f-erro').textContent = e;
+    if (e) return;
+    const l = lerNum('f-lig'), d = lerNum('f-desl');
+    enviar('modo/cmd', l === PADRAO_LIGA && d === PADRAO_DESLIGA ? 'AUTO' : `FAIXA:${l}:${d}`);
+  });
+  $('f-padrao').addEventListener('click', () => {
+    $('f-lig').value = PADRAO_LIGA; $('f-desl').value = PADRAO_DESLIGA;
+    infoFaixa();
+    enviar('modo/cmd', 'AUTO');
+  });
+  const limitesAlvo = () => [est.lim.minimo, 97];
+  $('a-slider').addEventListener('input', () => definirAlvo(parseFloat($('a-slider').value)));
+  $('a-pct').addEventListener('input', () => { const v = lerNum('a-pct'); if (!isNaN(v)) { $('a-slider').value = v; $('a-lit').value = +litrosDe(v).toFixed(1); $('a-cm').value = +cmDe(v).toFixed(1); infoAlvo(); } });
+  $('a-lit').addEventListener('input', () => { const v = lerNum('a-lit'); if (!isNaN(v)) { const p = v / est.volTotal * 100; $('a-pct').value = +p.toFixed(1); $('a-slider').value = p; $('a-cm').value = +cmDe(p).toFixed(1); infoAlvo(); } });
+  $('a-cm').addEventListener('input', () => { const v = lerNum('a-cm'); if (!isNaN(v)) { const p = v / est.altTotal * 100; $('a-pct').value = +p.toFixed(1); $('a-slider').value = p; $('a-lit').value = +litrosDe(p).toFixed(1); infoAlvo(); } });
+  $('a-aplicar').addEventListener('click', () => {
+    const p = lerNum('a-pct'), [mn, mx] = limitesAlvo();
+    if (isNaN(p) || p < mn || p > mx) { $('a-erro').textContent = `Escolhe um nível entre ${mn}% e ${mx}%.`; return; }
+    $('a-erro').textContent = '';
+    enviar('modo/cmd', `ALVO:${Math.round(p * 10) / 10}`);
+  });
+  $('a-padrao').addEventListener('click', () => {
+    uiSub = 'alvo';
+    definirAlvo(PADRAO_ALVO);
+    enviar('modo/cmd', `ALVO:${PADRAO_ALVO}`);
+  });
+
+  // ===================== LIGAÇÃO MQTT REAL =====================
+  function pararTransporte() {
+    const t = transporte;
+    transporte = null;
+    if (t) { try { t.end(); } catch (e) { /* ignora */ } }
+  }
+  function reiniciarArranque() {
+    Object.assign(arr, { painel: false, forcar: false, jaOnline: false, inicio: Date.now(), brokerOk: 0, brokerLigou: 0 });
+  }
+  function reiniciarEstado() {
+    Object.assign(est, { espOnline: null, bomba: null, modo: null, motivo: '', aviso: '', alvo: null, tel: null, ultimaTel: 0, pendente: null });
+    ultimoAlarme = '';
+    limparGraficos();
+  }
+  const hostDe = (url) => { try { return new URL(url).host; } catch (e) { return url; } };
+
+  function ligarBroker() {
+    pararTransporte();
+    reiniciarEstado();
+    est.demo = false;
+    est.broker = 'a ligar';
+    reiniciarArranque();
+    render();
+    if (typeof mqtt === 'undefined') {
+      est.broker = 'erro';
+      registar('Não foi possível carregar a biblioteca MQTT. Verifica a ligação à Internet e recarrega a página.', 'erro');
+      render();
+      return;
+    }
+    const opcoes = {
+      clientId: 'dashboard-' + Math.random().toString(16).slice(2, 10),
+      clean: true, reconnectPeriod: 3000, connectTimeout: 10000
+    };
+    if (cfg.user) { opcoes.username = cfg.user; opcoes.password = cfg.pass; }
+
+    const meu = {};
+    let cliente;
+    try {
+      cliente = mqtt.connect(cfg.url, opcoes);
+    } catch (e) {
+      est.broker = 'erro';
+      registar('Endereço do broker inválido: ' + e.message, 'erro');
+      render();
+      return;
+    }
+    const atual = () => transporte === meu;   // ignora eventos de ligações antigas
+    cliente.on('connect', () => {
+      if (!atual()) return;
+      est.broker = 'ligado';
+      arr.brokerLigou = Date.now();
+      cliente.subscribe([T('telemetria'), T('estado'), T('status')], { qos: 1 });
+      registar('Ligado ao broker ' + hostDe(cfg.url), 'ok');
+      render();
+    });
+    cliente.on('reconnect', () => { if (atual()) { est.broker = 'a ligar'; render(); } });
+    cliente.on('close', () => {
+      if (!atual()) return;
+      if (est.broker === 'ligado') registar('Ligação ao broker perdida. A tentar de novo…', 'aviso');
+      if (est.broker !== 'erro') est.broker = 'desligado';
+      render();
+    });
+    cliente.on('error', (e) => {
+      if (!atual()) return;
+      est.broker = 'erro';
+      registar('Erro do broker: ' + ((e && e.message) || e), 'erro');
+      render();
+    });
+    cliente.on('message', (t, m) => { if (atual()) receber(t, m.toString()); });
+    meu.publish = (t, m) => cliente.publish(t, m, { qos: 1 });
+    meu.end = () => cliente.end(true);
+    // Volta a pedir o estado retido do ESP32 (online/offline)
+    meu.verificar = () => {
+      est.espOnline = null;
+      arr.brokerLigou = Date.now();
+      cliente.unsubscribe(T('status'), () => cliente.subscribe(T('status'), { qos: 1 }));
+    };
+    transporte = meu;
+  }
+
+  // ===================== MODO DEMO (simula o ESP32 no browser) =====================
+  function iniciarDemo() {
+    pararTransporte();
+    reiniciarEstado();
+    est.demo = true;
+    est.broker = 'ligado';
+    reiniciarArranque();
+    arr.brokerLigou = Date.now();
+    const MIN = 5, ALERTA = 95, HIST = 3, VOL = 14, ALT = 18;
+    const ENTRA = 0.45, SAI = 1.6;                     // % por segundo: água a entrar e bomba a esvaziar
+    const sim = { nivel: 72, temp: 21.2, bomba: false, modo: 'AUTO', motivo: 'Arranque do sistema', aviso: '',
+                  faixa: [90, 20], alvo: 50, inicio: Date.now(), offline: true };
+    const meu = {};
+    const emitir = (sub, v) => setTimeout(() => {
+      if (transporte === meu) receber(T(sub), typeof v === 'string' ? v : JSON.stringify(v));
+    }, 150);
+    const lims = () => sim.modo === 'FAIXA' ? sim.faixa : sim.modo === 'ALVO' ? [sim.alvo + HIST, sim.alvo] : [90, 20];
+    const estadoSim = () => {
+      const [l, d] = lims();
+      return { bomba: sim.bomba, modo: sim.modo, motivo: sim.motivo, aviso: sim.aviso, ligar: l, desligar: d,
+               alvo: sim.modo === 'ALVO' ? sim.alvo : null, minimo: MIN, alerta: ALERTA, tempoMaxMin: 15, volTotal: VOL, altTotal: ALT };
+    };
+    const definir = (on, motivo) => { sim.bomba = on; sim.motivo = motivo; };
+    // Mesma lógica do firmware (a bomba só ESVAZIA)
+    const controlar = () => {
+      if (sim.nivel <= MIN) { if (sim.bomba) definir(false, 'Proteção: nível mínimo, evita trabalhar a seco'); return; }
+      if (sim.modo === 'MANUAL') return;
+      const [l, d] = lims();
+      if (!sim.bomba && sim.nivel >= l) definir(true, sim.modo === 'ALVO' ? 'ALVO: acima do nível alvo, a esvaziar' : `${sim.modo}: nível alto, a esvaziar`);
+      else if (sim.bomba && sim.nivel <= d) definir(false, sim.modo === 'ALVO' ? 'ALVO: nível alvo atingido' : sim.modo === 'FAIXA' ? 'FAIXA: nível de desligar atingido' : 'AUTO: nível baixo atingido');
+    };
+    const passo = () => {
+      if (sim.offline) return;
+      const antes = JSON.stringify(estadoSim());
+      sim.nivel = limitar(sim.nivel + ENTRA * (0.7 + Math.random() * .6) - (sim.bomba ? SAI : 0) + (Math.random() - .5) * .1, 0, 100);
+      sim.temp = limitar(sim.temp + (Math.random() - .5) * .12, 18, 26);
+      controlar();
+      const d = lims()[1];
+      const eta = sim.bomba && sim.nivel > d ? Math.round((sim.nivel - d) / (SAI - ENTRA)) : null;
+      emitir('telemetria', {
+        nivel: +sim.nivel.toFixed(1), dist: +(5 + ALT * (1 - sim.nivel / 100)).toFixed(1),
+        altura: +(sim.nivel / 100 * ALT).toFixed(1), litros: +(sim.nivel / 100 * VOL).toFixed(2),
+        temp: +sim.temp.toFixed(1), bomba: sim.bomba, modo: sim.modo,
+        taxa: sim.bomba ? +((SAI - ENTRA) * 60).toFixed(1) : null, eta,
+        alarme: sim.nivel >= ALERTA ? 'Risco de transbordar' : sim.nivel <= MIN ? 'Tanque quase vazio' : '',
+        rssi: -55 - Math.round(Math.random() * 6), uptime: Math.round((Date.now() - sim.inicio) / 1000)
+      });
+      if (JSON.stringify(estadoSim()) !== antes) emitir('estado', estadoSim());
+    };
+    const mudarModo = (modo) => {
+      sim.modo = modo; sim.aviso = '';
+      controlar();
+      if (!/^(Proteção|Bloqueada)/.test(sim.motivo)) {
+        sim.motivo = modo === 'MANUAL' ? (sim.bomba ? 'MANUAL: ligada' : 'MANUAL: desligada')
+                   : `${modo}: ${sim.bomba ? 'a esvaziar até ao nível de desligar' : 'à espera de nível alto'}`;
+      }
+    };
+    meu.publish = (t, m) => {
+      m = String(m).trim().toUpperCase();
+      if (t === T('bomba/cmd')) {
+        sim.modo = 'MANUAL'; sim.aviso = '';
+        if (m === 'ON') {
+          if (sim.nivel <= MIN) definir(false, 'Bloqueada: tanque quase vazio (proteção contra trabalhar a seco)');
+          else definir(true, 'MANUAL: ligada no dashboard');
+        } else if (m === 'OFF') definir(false, 'MANUAL: desligada no dashboard');
+      } else if (t === T('modo/cmd')) {
+        const p = m.split(/[:\s]+/);
+        if (p[0] === 'AUTO' || p[0] === 'MANUAL') mudarModo(p[0]);
+        else if (p[0] === 'FAIXA') {
+          const l = parseFloat(p[1]), d = parseFloat(p[2]);
+          if (isNaN(l) || isNaN(d) || l > 100 || d < MIN || l - d < 5) sim.aviso = `Faixa inválida: o nível de desligar tem de ser >= ${MIN} % e pelo menos 5 % abaixo do de ligar`;
+          else { sim.faixa = [l, d]; mudarModo('FAIXA'); }
+        } else if (p[0] === 'ALVO') {
+          const a = parseFloat(p[1]);
+          if (isNaN(a) || a < MIN || a > 100 - HIST) sim.aviso = `Alvo inválido: escolhe entre ${MIN} % e ${100 - HIST} %`;
+          else { sim.alvo = a; mudarModo('ALVO'); }
+        }
+      }
+      emitir('estado', estadoSim());
+    };
+    const relogio = setInterval(passo, 1000);
+    let arranque = null;
+    // O ESP32 simulado demora um pouco a aparecer, como o verdadeiro
+    const ligarSim = (atraso) => {
+      clearTimeout(arranque);
+      arranque = setTimeout(() => {
+        if (transporte !== meu) return;
+        sim.offline = false;
+        sim.inicio = Date.now();
+        emitir('status', 'online');
+        emitir('estado', estadoSim());
+        passo();
+      }, atraso);
+    };
+    meu.end = () => { clearInterval(relogio); clearTimeout(arranque); };
+    meu.falhar = () => { sim.offline = true; sim.bomba = false; sim.motivo = 'Arranque do sistema'; emitir('status', 'offline'); };
+    meu.verificar = () => { if (sim.offline) { est.espOnline = null; arr.brokerLigou = Date.now(); ligarSim(1600); render(); } };
+    transporte = meu;
+    registar('Demonstração: dados simulados no browser, sem ESP32 nem broker', 'aviso');
+    ligarSim(1800);
+    render();
+  }
+
+  // ===================== DESENHAR A PÁGINA =====================
+  function qualidadeSinal(rssi) {
+    if (num(rssi) === null) return '--';
+    return rssi >= -60 ? 'sinal bom' : rssi >= -72 ? 'sinal razoável' : 'sinal fraco';
+  }
+  const hora = (t) => new Date(t).toLocaleTimeString('pt-PT');
+
+  function duracao(s) {
+    if (num(s) === null) return '--';
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
+  }
+  function marca(id, valor, texto) {
+    const el = $(id);
+    el.style.bottom = valor + '%';
+    el.querySelector('span').textContent = `${texto} ${valor}%`;
+  }
+
+  function render() {
+    const agora = Date.now();
+    // Estado da ligação (barra de cima)
+    const semDados = est.espOnline && est.ultimaTel && agora - est.ultimaTel > SEM_DADOS_MS;
+    const lig = $('ligacao');
+    let ligTxt, ligCls;
+    if (est.broker !== 'ligado') { ligTxt = est.broker === 'a ligar' ? 'A ligar ao servidor' : 'Sem ligação ao servidor'; ligCls = est.broker === 'a ligar' ? 'aviso' : 'erro'; }
+    else if (est.espOnline === null) { ligTxt = 'À espera do ESP32'; ligCls = 'aviso'; }
+    else if (!est.espOnline) { ligTxt = 'ESP32 desligado'; ligCls = 'erro'; }
+    else if (semDados) { ligTxt = `ESP32 sem dados há ${Math.round((agora - est.ultimaTel) / 1000)} s`; ligCls = 'aviso'; }
+    else { ligTxt = est.ultimaTel ? `ESP32 ligado, última leitura há ${Math.max(0, Math.round((agora - est.ultimaTel) / 1000))} s` : 'ESP32 ligado'; ligCls = 'ok'; }
+    lig.textContent = ligTxt;
+    lig.className = 'ligacao ' + ligCls;
+    $('barra-demo').hidden = !est.demo;
+    $('btn-falha').disabled = !est.demo || est.espOnline !== true;
+
+    // Tanque
+    const d = est.tel || {};
+    const nivel = num(d.nivel);
+    $('v-nivel').textContent = fmt(nivel, 1);
+    $('agua').style.height = (nivel === null ? 0 : limitar(nivel, 0, 100)) + '%';
+    $('agua').classList.toggle('baixo', nivel !== null && nivel <= est.lim.minimo + 5);
+    marca('m-lig', est.lim.ligar, 'Liga');
+    marca('m-desl', est.lim.desligar, est.modo === 'ALVO' ? 'Alvo' : 'Desliga');
+    marca('m-min', est.lim.minimo, 'Mín.');
+    $('v-lit').textContent = fmt(d.litros, 1);
+    $('v-alt').textContent = fmt(d.altura, 1);
+    $('v-lit2').textContent = fmt(d.litros, 1);
+    $('v-alt2').textContent = fmt(d.altura, 1);
+    $('v-cap').textContent = fmt(est.volTotal, 1);
+    $('v-dist').textContent = fmt(d.dist, 1);
+
+    // Sensores
+    $('v-temp').textContent = fmt(d.temp, 1);
+    $('v-rssi').textContent = num(d.rssi) === null ? '--' : String(d.rssi).replace('-', '−');
+    $('v-rssi-txt').textContent = qualidadeSinal(num(d.rssi));
+    $('v-uptime').textContent = duracao(num(d.uptime));
+
+    // Bomba e modo
+    const eb = $('e-bomba');
+    eb.textContent = est.bomba === null ? '--' : est.bomba ? 'Ligada' : 'Desligada';
+    $('simbolo').classList.toggle('on', est.bomba === true);
+    $('motivo').textContent = est.pendente ? 'À espera da resposta do ESP32…' : est.motivo;
+    const podeControlar = !!transporte && est.broker === 'ligado' && est.espOnline === true && !est.pendente;
+    const btn = $('btn-bomba');
+    btn.textContent = est.bomba ? 'Desligar bomba' : 'Ligar bomba';
+    btn.className = 'btn-bomba ' + (est.bomba ? 'desligar' : 'ligar');
+    btn.disabled = !podeControlar;
+    const auto = automatico();
+    [['m-auto', auto], ['m-manual', est.modo === 'MANUAL']].forEach(([id, ativo]) => {
+      const b = $(id);
+      b.classList.toggle('ativo', ativo);
+      b.setAttribute('aria-pressed', String(ativo));
+      b.disabled = !podeControlar;
+    });
+    // Opções do modo automático
+    const sub = subAtual();
+    $('sub-modos').hidden = !auto;
+    [['s-faixa', 'faixa'], ['s-alvo', 'alvo']].forEach(([id, nome]) => {
+      $(id).classList.toggle('ativo', sub === nome);
+      $(id).setAttribute('aria-pressed', String(sub === nome));
+    });
+    ['p-faixa', 'p-alvo'].forEach((id) => { $(id).hidden = id !== 'p-' + sub; });
+    ['f-aplicar', 'f-padrao', 'a-aplicar', 'a-padrao'].forEach((id) => { $(id).disabled = !podeControlar; });
+    if (sub === 'alvo' && !est.pendente) infoAlvo();
+    const eta = num(d.eta);
+    $('eta').hidden = !(est.bomba && eta !== null && eta > 0);
+    $('eta').textContent = `Desliga aos ${est.lim.desligar}% daqui a cerca de ${duracao(eta)}.`;
+    let dica;
+    if (est.broker !== 'ligado') dica = 'Sem ligação ao servidor: os comandos voltam quando a ligação voltar.';
+    else if (est.espOnline !== true) dica = 'O ESP32 está desligado: os comandos voltam quando ele voltar.';
+    else if (est.modo === 'AUTO') dica = `Em uso: padrão, liga aos ${est.lim.ligar}% e desliga aos ${est.lim.desligar}%. Carregar no botão passa para manual.`;
+    else if (est.modo === 'FAIXA') dica = `Em uso: liga aos ${est.lim.ligar}% e desliga aos ${est.lim.desligar}%. Carregar no botão passa para manual.`;
+    else if (est.modo === 'ALVO') dica = `Em uso: nível alvo de ${est.lim.desligar}%. Volta a esvaziar acima de ${est.lim.ligar}%; abaixo do alvo fica parada, porque a bomba não enche o tanque.`;
+    else dica = `Ligas e desligas à mão. A bomba só pára sozinha abaixo de ${est.lim.minimo}%, se o sensor de nível falhar ou ao fim de 15 minutos seguidos.`;
+    $('dica').textContent = dica;
+
+    // Alarme
+    const alarme = est.espOnline ? (d.alarme || '') : '';
+    $('alerta').hidden = !alarme;
+    $('alerta-txt').textContent = alarme;
+
+    renderArranque(agora);
+  }
+
+  // ===================== ECRÃ DE ARRANQUE =====================
+  const DICAS_ESP = [
+    'Confirmar que a placa tem corrente e o LCD está aceso.',
+    'Ver o canto do LCD: * quer dizer ligado, w só Wi-Fi, x sem Wi-Fi. A rede tem de ser de 2,4\u00a0GHz.',
+    'Confirmar que o PREFIXO no Configuracao.h é igual ao das definições, com as mesmas maiúsculas.'
+  ];
+  const DICAS_BROKER = [
+    'Verificar a ligação deste computador à Internet.',
+    'Confirmar o endereço do broker nas definições.',
+    'Se usam HiveMQ Cloud, confirmar o utilizador e a password.'
+  ];
+
+  function estadoArranque(agora) {
+    if (est.broker === 'ligado') arr.brokerOk = agora;
+    if (est.broker !== 'ligado') {
+      const espera = agora - Math.max(arr.brokerOk, arr.inicio);
+      return est.broker === 'erro' || espera > 10000 ? 'broker-erro' : 'a-ligar';
+    }
+    const parado = est.espOnline && est.ultimaTel && agora - est.ultimaTel > 30000;
+    if (est.espOnline === true && !parado) return 'online';
+    if (est.espOnline === null && agora - arr.brokerLigou < 4000) return 'procura';
+    return arr.jaOnline ? 'caiu' : 'offline';
+  }
+
+  const inteiro = (t) => String(t).replace(/-/g, '\u2011');   // não parte o prefixo na mudança de linha
+  function textoArranque(e) {
+    const host = est.demo ? 'simulado' : hostDe(cfg.url);
+    switch (e) {
+      case 'a-ligar': return { t: 'A ligar ao servidor MQTT', p: `A ligar a ${host}.` };
+      case 'procura': return { t: 'À procura do tanque', p: `Já há ligação ao servidor. À espera que o ESP32 responda no prefixo ${inteiro(cfg.prefixo)}.` };
+      case 'broker-erro': return { t: 'Sem ligação ao servidor MQTT', p: `Não foi possível ligar a ${host}.`, dicas: DICAS_BROKER, codigo: 'ERR_MQTT_SEM_LIGACAO' };
+      case 'offline': return { t: 'O tanque não está ligado', p: `O ESP32 não está a enviar dados para o prefixo ${inteiro(cfg.prefixo)}.`, dicas: DICAS_ESP, codigo: 'ERR_ESP32_OFFLINE' };
+      case 'caiu': return { t: 'O tanque deixou de responder', p: est.ultimaTel ? `A última leitura chegou às ${hora(est.ultimaTel)}.` : 'O ESP32 desligou-se.', dicas: DICAS_ESP, codigo: 'ERR_ESP32_OFFLINE' };
+      default: return { t: 'Tanque ligado', p: 'A abrir o painel.' };
+    }
+  }
+
+  function mostrarArranque(visivel) {
+    $('arranque').hidden = !visivel;
+    $('arranque').classList.remove('a-sair');
+    $('pagina').inert = visivel;
+  }
+
+  function renderArranque(agora) {
+    const e = estadoArranque(agora);
+    if (e === 'online') arr.forcar = false;
+    const el = $('arranque');
+
+    if (arr.painel) {
+      // Já no painel: só volta ao ecrã de arranque se o ESP32 ou o servidor caírem a sério
+      if (!arr.forcar && ['caiu', 'offline', 'broker-erro'].includes(e)) { arr.painel = false; mostrarArranque(true); }
+      else return;
+    }
+    if (arr.forcar) { arr.painel = true; mostrarArranque(false); return; }
+
+    if (e === 'online') {
+      if (arr.aSair) return;
+      el.dataset.estado = 'entrar';
+      escreverArranque('entrar', agora);
+      const reduzir = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+      arr.aSair = setTimeout(() => {
+        el.classList.add('a-sair');
+        arr.aSair = setTimeout(() => { arr.aSair = null; arr.painel = true; mostrarArranque(false); render(); }, reduzir ? 0 : 450);
+      }, reduzir ? 0 : 900);
+      return;
+    }
+    if (arr.aSair) { clearTimeout(arr.aSair); arr.aSair = null; el.classList.remove('a-sair'); }
+    if (el.hidden || !$('pagina').inert) mostrarArranque(true);
+    if (arr.estado !== e) { arr.estado = e; arr.estadoDesde = agora; }
+    el.dataset.estado = e;
+    escreverArranque(e, agora);
+  }
+
+  function escreverArranque(e, agora) {
+    const x = textoArranque(e);
+    if ($('arr-titulo').textContent !== x.t) $('arr-titulo').textContent = x.t;
+    $('arr-texto').textContent = x.p;
+    $('arr-dicas').hidden = !x.dicas;
+    if (x.dicas && $('arr-lista').dataset.qual !== e) {
+      $('arr-lista').dataset.qual = e;
+      $('arr-lista').replaceChildren(...x.dicas.map((d) => { const li = document.createElement('li'); li.textContent = d; return li; }));
+    }
+    $('arr-codigo').hidden = !x.codigo;
+    $('arr-codigo').textContent = x.codigo || '';
+    const s = Math.round((agora - arr.estadoDesde) / 1000);
+    const espera = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    $('arr-tempo').textContent = !x.codigo ? '' : e === 'broker-erro'
+      ? `A página continua a tentar ligar sozinha. À espera há ${espera}.`
+      : `O painel abre sozinho quando o ESP32 voltar. À espera há ${espera}.`;
+    $('arr-tentar').hidden = !x.codigo;
+    // Detalhes
+    $('d-servidor').textContent = est.demo ? 'simulado neste browser' : cfg.url;
+    $('d-prefixo').textContent = cfg.prefixo;
+    $('d-broker').textContent = est.demo ? 'simulada' : { ligado: 'ligada', 'a ligar': 'a ligar', desligado: 'sem ligação', erro: 'erro' }[est.broker];
+    $('d-esp').textContent = est.espOnline === null ? 'sem resposta' : est.espOnline ? 'ligado' : 'desligado';
+    $('d-ultima').textContent = est.ultimaTel ? hora(est.ultimaTel) : 'nenhuma nesta sessão';
+  }
+
+  $('arr-tentar').addEventListener('click', () => {
+    if (est.broker !== 'ligado' && !est.demo) ligarBroker();
+    else if (transporte && transporte.verificar) transporte.verificar();
+    render();
+  });
+  $('arr-det').addEventListener('click', () => {
+    arr.detalhes = !arr.detalhes;
+    $('arr-detalhes').hidden = !arr.detalhes;
+    $('arr-det').setAttribute('aria-expanded', String(arr.detalhes));
+    $('arr-det').textContent = arr.detalhes ? 'Esconder detalhes' : 'Detalhes';
+  });
+  $('arr-entrar').addEventListener('click', () => { arr.forcar = true; render(); });
+  $('arr-demo').addEventListener('click', () => iniciarDemo());
+  $('btn-falha').addEventListener('click', () => { if (transporte && transporte.falhar) transporte.falhar(); });
+
+  function atualizarRotulos() {
+    $('rodape').innerHTML = '';
+    $('rodape').append('Tópicos MQTT: ');
+    ['telemetria', 'estado', 'status', 'bomba/cmd', 'modo/cmd'].forEach((s, i) => {
+      if (i) $('rodape').append(' ');
+      const c = document.createElement('code');
+      c.textContent = T(s);
+      $('rodape').append(c);
+    });
+  }
+
+  // ===================== DEFINIÇÕES E EXPORTAÇÃO =====================
+  const dlg = $('dlg-def');
+  const abrirDefinicoes = () => {
+    $('i-url').value = cfg.url;
+    $('i-prefixo').value = cfg.prefixo;
+    $('i-user').value = cfg.user;
+    $('i-pass').value = cfg.pass;
+    dlg.showModal();
+  };
+  $('btn-def').addEventListener('click', abrirDefinicoes);
+  $('arr-def').addEventListener('click', abrirDefinicoes);
+  $('btn-cancelar').addEventListener('click', () => dlg.close());
+  $('btn-demo').addEventListener('click', () => { dlg.close(); iniciarDemo(); });
+  $('b-demo').addEventListener('click', () => ligarBroker());
+  $('f-def').addEventListener('submit', (e) => {
+    e.preventDefault();
+    cfg = {
+      url: $('i-url').value.trim(),
+      prefixo: $('i-prefixo').value.trim().replace(/^\/+|\/+$/g, ''),
+      user: $('i-user').value.trim(),
+      pass: $('i-pass').value
+    };
+    gravarCfg(cfg);
+    dlg.close();
+    atualizarRotulos();
+    ligarBroker();
+  });
+
+  $('btn-csv').addEventListener('click', () => {
+    if (!historico.length) { registar('Ainda não há leituras para exportar', 'aviso'); return; }
+    const f = (v) => num(v) === null ? '' : String(v).replace('.', ',');
+    const linhas = ['data_hora;nivel_pct;litros;altura_cm;temperatura_c;bomba_ligada']
+      .concat(historico.map((h) => [h.t.toLocaleString('pt-PT'), f(h.nivel), f(h.litros), f(h.altura), f(h.temp), h.bomba ? 1 : 0].join(';')));
+    const blob = new Blob(['﻿' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tanque_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    registar(`Exportadas ${historico.length} leituras para CSV`, 'ok');
+  });
+
+  // ===================== ARRANQUE =====================
+  atualizarRotulos();
+  setInterval(render, 1000);   // atualiza o "sem dados há X s"
+  if (location.hash === '#demo') iniciarDemo(); else ligarBroker();
+})();
+</script>
+</body>
+</html>
