@@ -35,6 +35,15 @@
    Comandos pelo Serial Monitor (9600 baud):
      TOGGLE_BUILTIN_LED, STREAMING, STOP, PUMP_ON, PUMP_OFF  (iguais à versão de testes)
      MODE_AUTO, MODE_MANUAL, FAIXA 90 20, ALVO 50, STATUS
+     TARA_VAZIO, TARA_CHEIO, TARA_REPOR   (calibração do ultrassom, ver abaixo)
+
+   TARA (calibração do ultrassom sem mexer no código):
+     - no dashboard: "Calibrar sensor"
+     - na placa: manter o botão BOOT carregado 3 s  -> tara do tanque VAZIO
+     - no Serial: TARA_VAZIO / TARA_CHEIO / TARA_REPOR
+     O ESP32 junta 20 medições (~2 s), usa a mediana e guarda-a na memória
+     (fica guardada mesmo depois de desligar). Os valores do Configuracao.h
+     só são usados até à primeira tara, ou depois de TARA_REPOR.
 
    Tópicos MQTT (PREFIXO = o vosso prefixo):
      PREFIXO/telemetria   ESP32 -> web   JSON com as leituras (a cada 2 s)
@@ -42,6 +51,7 @@
      PREFIXO/status       ESP32 -> web   "online" / "offline" (retido, LWT)
      PREFIXO/bomba/cmd    web -> ESP32   "ON" / "OFF"   (passa a MANUAL)
      PREFIXO/modo/cmd     web -> ESP32   "AUTO" | "MANUAL" | "FAIXA:90:20" | "ALVO:50"
+     PREFIXO/calib/cmd    web -> ESP32   "VAZIO" | "CHEIO" | "REPOR"  (tara do ultrassom)
   ===========================================================================
 */
 
@@ -61,9 +71,19 @@ const int PINO_SCL     = 22;   // LCD I2C: SCL
 const uint8_t LCD_ENDERECO = 0x27;
 
 // --- Geometria do tanque ---
+// Valores de partida. Depois da primeira TARA passam a valer os que estão na memória.
 const float DIST_TANQUE_CHEIO_CM = FOLGA_SENSOR_CM;                      // sensor -> água a 100 %
 const float DIST_TANQUE_VAZIO_CM = FOLGA_SENSOR_CM + TANQUE_ALTURA_CM;   // sensor -> fundo (0 %)
-const float VOLUME_TOTAL_L = TANQUE_VOLUME_L;                            // 14 L (capacidade da caixa)
+const float VOLUME_TOTAL_L = TANQUE_VOLUME_L;                            // água a 100 %
+
+// --- Tara (calibração do ultrassom) ---
+const int   PINO_BOTAO_TARA   = 9;       // botão BOOT da placa (carregado = LOW)
+const bool  USAR_BOTAO_TARA   = true;    // false para desativar a tara pelo botão
+const unsigned long TARA_BOTAO_MS = 3000; // tempo a carregar no botão
+const int   TARA_AMOSTRAS     = 20;      // medições juntas numa tara (~2 s)
+const unsigned long TARA_TEMPO_MAX_MS = 6000;
+const float DIST_MINIMA_CM    = 2.0;     // zona morta do HC-SR04
+const float ALTURA_MINIMA_CM  = 3.0;     // vazio tem de ficar pelo menos 3 cm abaixo do cheio
 
 // --- Controlo da bomba (a bomba ESVAZIA o tanque) ---
 const float NIVEL_LIGAR     = 90.0;   // %  AUTO: liga a bomba a este nível ou acima
@@ -95,6 +115,7 @@ const int           FALHAS_NIVEL_MAX     = 3;      // 3 ciclos sem leitura (~6 s
 #include <OneWireNg_CurrentPlatform.h>
 #include <drivers/DSTherm.h>
 #include <utils/Placeholder.h>
+#include <Preferences.h>                                   // memória não volátil (NVS) para a tara
 
 #if MQTT_USAR_TLS
   #include <WiFiClientSecure.h>
@@ -108,7 +129,7 @@ LiquidCrystal_I2C lcd(LCD_ENDERECO, 16, 2);
 Adafruit_NeoPixel rgbLed(1, PINO_LED_RGB, NEO_GRB + NEO_KHZ800);
 Placeholder<OneWireNg_CurrentPlatform> oneWire;
 
-String T_TELEMETRIA, T_ESTADO, T_STATUS, T_BOMBA_CMD, T_MODO_CMD;
+String T_TELEMETRIA, T_ESTADO, T_STATUS, T_BOMBA_CMD, T_MODO_CMD, T_CALIB_CMD;
 
 // Estado da bomba e modos
 enum Modo { MODO_AUTO, MODO_MANUAL, MODO_FAIXA, MODO_ALVO };
@@ -136,6 +157,19 @@ float alturaCm    = NAN;
 float litros      = NAN;
 float temperatura = NAN;
 int   falhasNivel = 0;
+
+// Calibração do ultrassom (tara)
+Preferences memoria;
+float distVazio = DIST_TANQUE_VAZIO_CM;    // sensor -> fundo (0 %)
+float distCheio = DIST_TANQUE_CHEIO_CM;    // sensor -> água a 100 %
+char  taraPedida = 0;                      // 'V' = vazio, 'C' = cheio, 0 = nenhuma
+float amostrasTara[TARA_AMOSTRAS];
+int   nTara = 0;
+unsigned long taraInicio = 0, taraFim = 0;
+bool  taraOk = false;
+String textoTara = "";                     // última mensagem da tara (dashboard, Serial e LCD)
+unsigned long botaoDesde = 0;
+bool  botaoUsado = false;
 
 // Janela para detetar "bomba sem efeito" e estimar velocidade de esvaziamento
 unsigned long janelaT0 = 0;
@@ -375,15 +409,18 @@ int calcularAlarme() {
 // A altura da água é a medida primária: distância do sensor ao fundo menos a distância medida.
 // O nível (%) é a altura da água a dividir pela altura útil do tanque (NÃO depende do volume).
 void calcularDerivados();
+void juntarAmostraTara(float d);
+float alturaUtil() { return distVazio - distCheio; }        // cm de água entre 0 % e 100 %
+
 float distanciaParaAltura(float dist) {
-  return constrain(DIST_TANQUE_VAZIO_CM - dist, 0.0, TANQUE_ALTURA_CM);
+  return constrain(distVazio - dist, 0.0, alturaUtil());
 }
 
 // Atualiza altura (cm), nível (%) e litros a partir de uma distância válida
 void atualizarNivel(float dist) {
   distCm   = dist;
   alturaCm = distanciaParaAltura(dist);
-  nivelPct = alturaCm / TANQUE_ALTURA_CM * 100.0;
+  nivelPct = alturaCm / alturaUtil() * 100.0;
   calcularDerivados();
 }
 
@@ -405,7 +442,8 @@ void lerSensores() {
   simNivel  = constrain(simNivel, 0.0, 100.0);
   simTemp  += random(-10, 11) / 100.0;
   simTemp   = constrain(simTemp, 18.0, 26.0);
-  atualizarNivel(DIST_TANQUE_VAZIO_CM - simNivel / 100.0 * TANQUE_ALTURA_CM);
+  atualizarNivel(distVazio - simNivel / 100.0 * alturaUtil());
+  for (int i = 0; i < TARA_AMOSTRAS && taraPedida; i++) juntarAmostraTara(distCm);
   temperatura = simTemp + TEMP_OFFSET_C;
   falhasNivel = 0;
 }
@@ -421,11 +459,12 @@ float medirDistanciaCm() {
   unsigned long duracao = pulseIn(PINO_ECHO, HIGH, 30000UL);  // timeout 30 ms (~5 m)
   if (duracao == 0) return NAN;
   float d = duracao / 58.0;                                  // igual à versão de testes
-  return (d > 2.0 && d < 450.0) ? d : NAN;
+  return (d > DIST_MINIMA_CM && d < 450.0) ? d : NAN;
 }
 
 void pingUltrassom() {
   bufPing[idxPing] = medirDistanciaCm();
+  juntarAmostraTara(bufPing[idxPing]);
   idxPing = (idxPing + 1) % N_PINGS;
 }
 
@@ -490,6 +529,121 @@ void lerSensores() {
 #endif
 
 // ===========================================================================
+//  4b. TARA DO ULTRASSOM (calibração guardada na memória)
+// ===========================================================================
+bool calibracaoValida(float vazio, float cheio) {
+  return !isnan(vazio) && !isnan(cheio) && cheio > DIST_MINIMA_CM && vazio < 450.0 &&
+         vazio - cheio >= ALTURA_MINIMA_CM;
+}
+
+void carregarCalibracao() {
+  memoria.begin("tai", false);                             // cria o espaço "tai" na 1.ª vez
+  float v = memoria.getFloat("vazio", NAN);
+  float c = memoria.getFloat("cheio", NAN);
+  memoria.end();
+  if (calibracaoValida(isnan(v) ? distVazio : v, isnan(c) ? distCheio : c)) {
+    if (!isnan(v)) distVazio = v;
+    if (!isnan(c)) distCheio = c;
+  }
+  Serial.printf("[INFO] Calibracao: vazio %.1f cm, cheio %.1f cm (%s)\n", distVazio, distCheio,
+                (isnan(v) && isnan(c)) ? "valores do Configuracao.h" : "guardada na memoria");
+}
+
+void guardarCalibracao() {
+  memoria.begin("tai", false);
+  memoria.putFloat("vazio", distVazio);
+  memoria.putFloat("cheio", distCheio);
+  memoria.end();
+}
+
+void avisarTara(const String& txt, bool ok) {
+  textoTara = txt;
+  taraOk = ok;
+  taraFim = millis();
+  estadoMudou = true;
+  Serial.println("[REPLY] " + txt);
+}
+
+// Começa a juntar medições. 'V' = o tanque está vazio agora; 'C' = está cheio.
+void iniciarTara(char qual, const char* origem) {
+  if (taraPedida) return;                                  // já há uma a decorrer
+  taraPedida = qual;
+  nTara = 0;
+  taraInicio = millis();
+  textoTara = String("A medir o ") + (qual == 'V' ? "vazio" : "cheio") + "...";
+  taraOk = false;
+  estadoMudou = true;
+  Serial.printf("[INFO] Tara do %s pedida %s: a juntar %d medicoes\n", qual == 'V' ? "vazio" : "cheio", origem, TARA_AMOSTRAS);
+}
+
+void concluirTara() {
+  char qual = taraPedida;
+  taraPedida = 0;
+  if (nTara < TARA_AMOSTRAS / 2) {
+    avisarTara("Tara falhou: o sensor não deu leituras suficientes. Verifica o ultrassom.", false);
+    return;
+  }
+  for (int i = 1; i < nTara; i++) {                        // mediana: ignora ecos falsos
+    float x = amostrasTara[i];
+    int j = i - 1;
+    while (j >= 0 && amostrasTara[j] > x) { amostrasTara[j + 1] = amostrasTara[j]; j--; }
+    amostrasTara[j + 1] = x;
+  }
+  float m = amostrasTara[nTara / 2];
+  float v = qual == 'V' ? m : distVazio;
+  float c = qual == 'C' ? m : distCheio;
+  if (!calibracaoValida(v, c)) {
+    avisarTara(String("Tara recusada: mediu ") + String(m, 1) + " cm, mas o vazio tem de ficar pelo menos " +
+               String(ALTURA_MINIMA_CM, 0) + " cm mais longe do sensor do que o cheio.", false);
+    return;
+  }
+  distVazio = v;
+  distCheio = c;
+  guardarCalibracao();
+  if (!isnan(distCm)) atualizarNivel(distCm);              // o nível muda logo
+  avisarTara(String(qual == 'V' ? "Vazio" : "Cheio") + " calibrado: " + String(m, 1) + " cm", true);
+}
+
+void juntarAmostraTara(float d) {
+  if (!taraPedida || isnan(d)) return;
+  amostrasTara[nTara++] = d;
+  if (nTara >= TARA_AMOSTRAS) concluirTara();
+}
+
+void reporCalibracao() {
+  taraPedida = 0;
+  distVazio = DIST_TANQUE_VAZIO_CM;
+  distCheio = DIST_TANQUE_CHEIO_CM;
+  memoria.begin("tai", false);
+  memoria.clear();
+  memoria.end();
+  if (!isnan(distCm)) atualizarNivel(distCm);
+  avisarTara("Calibração reposta: valores do Configuracao.h", true);
+}
+
+void comandoTara(const String& msg, const char* origem) {
+  if (msg == "VAZIO")      iniciarTara('V', origem);
+  else if (msg == "CHEIO") iniciarTara('C', origem);
+  else if (msg == "REPOR") reporCalibracao();
+}
+
+// Chamada no loop: fim por tempo e botão BOOT (3 s = tara do vazio)
+void vigiarTara() {
+  if (taraPedida && millis() - taraInicio >= TARA_TEMPO_MAX_MS) concluirTara();
+  if (!USAR_BOTAO_TARA) return;
+  if (digitalRead(PINO_BOTAO_TARA) == LOW) {
+    if (botaoDesde == 0) botaoDesde = millis();
+    if (!botaoUsado && millis() - botaoDesde >= TARA_BOTAO_MS) {
+      botaoUsado = true;                                   // só uma tara por cada vez que se carrega
+      iniciarTara('V', "no botao BOOT");
+    }
+  } else {
+    botaoDesde = 0;
+    botaoUsado = false;
+  }
+}
+
+// ===========================================================================
 //  5. LCD 16x2
 // ===========================================================================
 void lcdLinha(int linha, const char* texto) {
@@ -514,7 +668,9 @@ void atualizarLCD() {
   snprintf(l0, sizeof(l0), "%s %s %s", niv, vol, tmp);
 
   char rede = mqtt.connected() ? '*' : (WiFi.status() == WL_CONNECTED ? 'w' : 'x');
-  if (alarme != SEM_ALARME && alterna) snprintf(l1, sizeof(l1), "%s", ALARME_LCD[alarme]);
+  if (taraPedida) snprintf(l1, sizeof(l1), "Tara %s...", taraPedida == 'V' ? "vazio" : "cheio");
+  else if (taraFim && millis() - taraFim < 4000) snprintf(l1, sizeof(l1), "%s", taraOk ? "Tara guardada" : "Tara falhou");
+  else if (alarme != SEM_ALARME && alterna) snprintf(l1, sizeof(l1), "%s", ALARME_LCD[alarme]);
   else snprintf(l1, sizeof(l1), "Bomba %-3s %-4s %c", bombaLigada ? "ON" : "OFF", MODO_LCD_TXT[modo], rede);
 
   lcdLinha(0, l0);
@@ -540,7 +696,11 @@ void publicarEstado() {
                 ",\"alerta\":" + String(NIVEL_ALERTA_MAX, 0) +
                 ",\"tempoMaxMin\":" + String(BOMBA_TEMPO_MAX_MS / 60000UL) +
                 ",\"volTotal\":" + String(VOLUME_TOTAL_L, 2) +
-                ",\"altTotal\":" + String(TANQUE_ALTURA_CM, 1) + "}";
+                ",\"altTotal\":" + String(alturaUtil(), 1) +
+                ",\"distVazio\":" + String(distVazio, 1) +
+                ",\"distCheio\":" + String(distCheio, 1) +
+                ",\"tara\":\"" + textoTara + "\"" +
+                ",\"aMedir\":" + (taraPedida ? "true" : "false") + "}";
   mqtt.publish(T_ESTADO.c_str(), json.c_str(), true);    // retido: o dashboard recebe-o logo ao ligar
 }
 
@@ -581,6 +741,8 @@ void aoReceberMensagem(char* topico, byte* payload, unsigned int tamanho) {
     if (msg == "OFF") comandoBomba(false, "no dashboard");
   } else if (T_MODO_CMD == topico) {
     comandoModoTexto(msg);
+  } else if (T_CALIB_CMD == topico) {
+    comandoTara(msg, "no dashboard");
   }
 }
 
@@ -596,6 +758,7 @@ void ligarMQTT() {
     mqtt.publish(T_STATUS.c_str(), "online", true);
     mqtt.subscribe(T_BOMBA_CMD.c_str(), 1);
     mqtt.subscribe(T_MODO_CMD.c_str(), 1);
+    mqtt.subscribe(T_CALIB_CMD.c_str(), 1);
     estadoMudou = true;
   } else {
     Serial.printf("falhou (rc=%d). Nova tentativa em %lu s\n", mqtt.state(), INTERVALO_MQTT_RETRY / 1000UL);
@@ -621,6 +784,7 @@ void imprimirStatus() {
                 bombaLigada ? "ON" : "OFF", MODO_TXT[modo], limLigar, limDesligar,
                 WiFi.status() == WL_CONNECTED ? "OK" : "NAO", mqtt.connected() ? "OK" : "NAO",
                 alarme ? ALARME_LCD[alarme] + 1 : "nenhum");
+  Serial.printf("[REPLY] calibracao: vazio=%.1f cm cheio=%.1f cm altura util=%.1f cm\n", distVazio, distCheio, alturaUtil());
 }
 
 void processarPedido(String req) {
@@ -652,6 +816,12 @@ void processarPedido(String req) {
     String r = req; r.toUpperCase();
     comandoModoTexto(r);                                   // ex.: "FAIXA 90 20" ou "ALVO 50"
     Serial.println(avisoConfig.length() ? "[REPLY] " + avisoConfig : "[REPLY] Modo " + String(MODO_TXT[modo]));
+  } else if (req == "TARA_VAZIO" || req == "TARA") {
+    iniciarTara('V', "pelo Serial");
+  } else if (req == "TARA_CHEIO") {
+    iniciarTara('C', "pelo Serial");
+  } else if (req == "TARA_REPOR") {
+    reporCalibracao();
   } else if (req == "STATUS") {
     imprimirStatus();
   } else {
@@ -703,6 +873,8 @@ void setup() {
   lcdLinha(0, "TAI - Sistema");
   lcdLinha(1, "A ligar Wi-Fi...");
 
+  if (USAR_BOTAO_TARA) pinMode(PINO_BOTAO_TARA, INPUT_PULLUP);
+  carregarCalibracao();
   iniciarSensores();
 #if SIMULAR_SENSORES
   Serial.println("[INFO] Modo SIMULACAO (SIMULAR_SENSORES = 1)");
@@ -714,6 +886,7 @@ void setup() {
   T_STATUS     = p + "/status";
   T_BOMBA_CMD  = p + "/bomba/cmd";
   T_MODO_CMD   = p + "/modo/cmd";
+  T_CALIB_CMD  = p + "/calib/cmd";
 
   // Wi-Fi: espera no máximo 10 s; se falhar, o loop continua a tentar
   // e a bomba continua protegida localmente.
@@ -735,7 +908,7 @@ void setup() {
 #endif
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(aoReceberMensagem);
-  mqtt.setBufferSize(768);
+  mqtt.setBufferSize(1024);
   mqtt.setKeepAlive(15);
 
   lcdLinha(0, "Sistema Pronto");
@@ -766,6 +939,9 @@ void loop() {
     ultimoPing = agora;
     pingUltrassom();
   }
+
+  // --- Tara (fim por tempo e botão BOOT) ---
+  vigiarTara();
 
   // --- Leituras, controlo, LCD e telemetria a cada 2 s ---
   if (agora - ultimaLeitura >= INTERVALO_LEITURA_MS) {

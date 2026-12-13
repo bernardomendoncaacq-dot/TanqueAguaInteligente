@@ -107,6 +107,18 @@ Os comandos da versão de testes continuam a funcionar, com ou sem Enter:
 
 ---
 
+## Calibrar o sensor de nível (tara)
+
+Não é preciso mexer no código para calibrar o ultrassom. Com o tanque **vazio**, e depois com ele **cheio**, façam a tara de uma destas formas:
+
+- **No site:** botão **Calibrar sensor** no painel do nível → *Isto é o vazio* / *Isto é o cheio*.
+- **Na placa:** manter o botão **BOOT** carregado 3 s faz a tara do vazio (o LCD mostra "Tara vazio..." e depois "Tara guardada").
+- **No Serial:** `TARA_VAZIO`, `TARA_CHEIO` e `TARA_REPOR` (volta aos valores do `Configuracao.h`).
+
+O ESP32 junta 20 medições (~2 s), usa a mediana e guarda o valor na memória: continua guardado depois de desligar a placa. A tara é recusada se o cheio ficar a menos de 3 cm do vazio. O tópico MQTT é `PREFIXO/calib/cmd` (`VAZIO`, `CHEIO` ou `REPOR`).
+
+Não carreguem no BOOT ao ligar ou reiniciar a placa: assim ela entra em modo de programação.
+
 ## Modos e proteções
 
 | | O que faz |

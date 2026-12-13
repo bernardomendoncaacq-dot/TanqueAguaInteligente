@@ -36,14 +36,16 @@ const char* PREFIXO = "tai-fctuc-4821";
 // afunila para baixo. Por isso usamos a capacidade real (14 L) e a altura ÚTIL.
 // ALTURA ÚTIL = altura interior, do fundo até ao nível de água que corresponde a 14 L
 // (MEDIR com régua dentro da caixa; 18 cm é um valor provisório).
-const float TANQUE_VOLUME_L  = 14.0;
-const float TANQUE_ALTURA_CM = 13.6;
+const float TANQUE_VOLUME_L  = 9.6;    // água no nível máximo (100 %), medida por vocês; a caixa diz 14 L até ao rebordo
+// Calibrado com o sensor (13/12): vazio -> dist = 16,6 cm; cheio -> dist = 2,1 cm.
+// ALTURA = 16,6 - 2,1 = 14,5 cm. Se subirem o sensor X cm, somem X à FOLGA (a altura fica igual).
+const float TANQUE_ALTURA_CM = 14.5;
 
 // Distância entre o ultrassom e a água quando o tanque está CHEIO (100%), em cm.
 // Se o sensor está a 5 cm acima do rebordo, ponham 5. (MEDIR! Valor provisório.)
 // O sensor não mede abaixo da sua zona morta: HC-SR04 ≈ 2-3 cm; JSN-SR04T ≈ 20 cm
 // (este último NÃO serve para um tanque de 19 cm de altura).
-const float FOLGA_SENSOR_CM = 4.5;
+const float FOLGA_SENSOR_CM = 2.1;    // medido com o tanque cheio (atenção: quase na zona morta)
 
 // --- Calibração da temperatura ---
 // Valor SOMADO à leitura do DS18B20. Se o sensor lê 2 °C a mais que um termómetro

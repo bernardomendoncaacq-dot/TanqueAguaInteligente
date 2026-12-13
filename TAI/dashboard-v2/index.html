@@ -69,7 +69,7 @@
 
   /* Botões */
   .botao { border: 1px solid var(--tinta); background: transparent; border-radius: 3px; padding: 8px 15px; font-weight: 600; font-size: 15px; }
-  .botao:hover:not(:disabled) { background: rgba(31,35,38,.06); }
+  .botao:not(.cheio):hover:not(:disabled) { background: rgba(127,133,138,.12); }
   .botao.cheio { background: var(--tinta); color: var(--contra); }
   .botao.cheio:hover:not(:disabled) { filter: brightness(1.2); }
 
@@ -259,6 +259,19 @@
   .btn-bomba.desligar { background: var(--alarme); color: var(--branco); }
   .btn-bomba:hover:not(:disabled) { filter: brightness(1.15); }
 
+  .calib-linha { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 14px; }
+  .calib-linha .nota { margin: 0; }
+  .cal-agora { margin: 14px 0 4px; font-size: 16px; }
+  .cal-agora strong { font-size: 30px; font-weight: 600; margin: 0 2px; }
+  .cal-passos { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  .cal-passos section { border: 1px solid var(--linha); border-radius: 4px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .cal-passos h3 { font-size: 16px; }
+  .cal-passos .nota { margin: 0; flex: 1; }
+  .cal-estado { min-height: 24px; margin: 14px 0 0; font-weight: 600; }
+  .cal-estado.ok { color: var(--bom); }
+  .cal-estado.erro { color: var(--alarme); }
+  .cal-estado.medir { color: var(--agua); }
+  @media (max-width: 520px) { .cal-passos { grid-template-columns: 1fr; } }
   .graficos { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 16px; }
   .legenda { display: flex; gap: 14px; flex-wrap: wrap; color: var(--tinta2); font-size: 14px; }
   .legenda i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; margin-right: 6px; vertical-align: middle; }
@@ -334,9 +347,13 @@
       </div>
       <dl class="medidas">
         <dt>Altura da água</dt><dd><span id="v-alt2">--</span> cm</dd>
-        <dt>Volume</dt><dd><span id="v-lit2">--</span> de <span id="v-cap">14</span> L</dd>
+        <dt>Volume</dt><dd><span id="v-lit2">--</span> de <span id="v-cap">9,6</span> L</dd>
         <dt>Distância ao sensor</dt><dd><span id="v-dist">--</span> cm</dd>
       </dl>
+      <div class="calib-linha">
+        <p class="nota" id="cal-resumo">Calibração: --</p>
+        <button class="botao" id="btn-calib">Calibrar sensor</button>
+      </div>
     </section>
 
     <div class="coluna">
@@ -400,8 +417,8 @@
             <input type="range" id="a-slider" min="5" max="97" step="1" value="90">
             <div class="campos">
               <label>Nível (%)<input type="number" id="a-pct" min="5" max="97" step="1" value="90"></label>
-              <label>Volume (L)<input type="number" id="a-lit" min="0" step="0.1" value="12.6"></label>
-              <label>Altura (cm)<input type="number" id="a-cm" min="0" step="0.1" value="16.2"></label>
+              <label>Volume (L)<input type="number" id="a-lit" min="0" step="0.1" value="8.6"></label>
+              <label>Altura (cm)<input type="number" id="a-cm" min="0" step="0.1" value="13.1"></label>
             </div>
             <p class="nota" id="a-info"></p>
             <div class="botoes">
@@ -462,6 +479,30 @@
   .acoes { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
   .acoes .espaco { flex: 1; }
 </style>
+<dialog id="dlg-calib" aria-labelledby="cal-titulo">
+  <h2 id="cal-titulo">Calibrar o sensor de nível</h2>
+  <p class="nota" style="margin:0">Funciona como a tara de uma balança. O ESP32 mede durante 2 segundos e guarda o valor na memória, mesmo depois de desligado.</p>
+  <p class="cal-agora">O sensor mede agora <strong class="num" id="c-dist">--</strong> cm <span class="nota">(nível <span id="c-nivel">--</span>%)</span></p>
+  <div class="cal-passos">
+    <section>
+      <h3>Tanque vazio (0%)</h3>
+      <p class="nota">Guardado: <span id="c-vazio">--</span> cm. Tira a água toda e espera que pare de mexer.</p>
+      <button class="botao cheio" id="c-tara-vazio">Isto é o vazio</button>
+    </section>
+    <section>
+      <h3>Tanque cheio (100%)</h3>
+      <p class="nota">Guardado: <span id="c-cheio">--</span> cm. Enche até ao máximo (<span id="c-vol">9,6</span> L) e espera que a água pare.</p>
+      <button class="botao cheio" id="c-tara-cheio">Isto é o cheio</button>
+    </section>
+  </div>
+  <p class="cal-estado" id="c-estado" role="status"></p>
+  <p class="nota">Também dá para fazer a tara do vazio na placa: mantém o botão BOOT carregado 3 segundos.</p>
+  <div class="acoes">
+    <button type="button" class="botao" id="c-repor">Repor valores do código</button>
+    <span class="espaco"></span>
+    <button type="button" class="botao" id="c-fechar">Fechar</button>
+  </div>
+</dialog>
 <dialog id="dlg-def">
   <form id="f-def">
     <h2>Ligação ao servidor MQTT</h2>
@@ -514,7 +555,8 @@
     espOnline: null,          // null = ainda não sabemos
     bomba: null, modo: null, motivo: '',
     lim: { ligar: 90, desligar: 20, minimo: 5, alerta: 95 },
-    alvo: null, aviso: '', volTotal: 14, altTotal: 18,
+    alvo: null, aviso: '', volTotal: 9.6, altTotal: 14.5,
+    cal: { vazio: null, cheio: null, tara: null, aMedir: false },
     tel: null, ultimaTel: 0,
     pendente: null
   };
@@ -675,6 +717,14 @@
       est.alvo = num(e.alvo);
       if (num(e.volTotal) !== null) est.volTotal = e.volTotal;
       if (num(e.altTotal) !== null) est.altTotal = e.altTotal;
+      // Tara do ultrassom
+      if (num(e.distVazio) !== null) est.cal.vazio = e.distVazio;
+      if (num(e.distCheio) !== null) est.cal.cheio = e.distCheio;
+      if (typeof e.aMedir === 'boolean') est.cal.aMedir = e.aMedir;
+      if (typeof e.tara === 'string' && e.tara !== est.cal.tara) {
+        if (e.tara && !e.aMedir && est.cal.tara !== null) registar(e.tara, /^(Tara falhou|Tara recusada)/.test(e.tara) ? 'erro' : 'ok');
+        est.cal.tara = e.tara;
+      }
       const aviso = e.aviso || '';
       if (aviso && aviso !== est.aviso) registar(aviso, 'aviso');
       est.aviso = aviso;
@@ -707,12 +757,46 @@
     setTimeout(() => {
       if (est.pendente === p) {
         est.pendente = null;
+        est.cal.aMedir = false;
         registar('O ESP32 não respondeu ao comando', 'aviso');
         render();
       }
     }, 6000);
   }
   $('btn-bomba').addEventListener('click', () => enviar('bomba/cmd', est.bomba ? 'OFF' : 'ON'));
+
+  // ===================== CALIBRAÇÃO (TARA) =====================
+  let reporArmado = null;
+  $('btn-calib').addEventListener('click', () => { renderCalib(); $('dlg-calib').showModal(); });
+  $('c-fechar').addEventListener('click', () => $('dlg-calib').close());
+  $('c-tara-vazio').addEventListener('click', () => { est.cal.aMedir = true; est.cal.tara = 'A medir o vazio...'; enviar('calib/cmd', 'VAZIO'); });
+  $('c-tara-cheio').addEventListener('click', () => { est.cal.aMedir = true; est.cal.tara = 'A medir o cheio...'; enviar('calib/cmd', 'CHEIO'); });
+  $('c-repor').addEventListener('click', () => {
+    if (!reporArmado) {                                   // pede um segundo clique para confirmar
+      $('c-repor').textContent = 'Carrega outra vez para repor';
+      reporArmado = setTimeout(() => { reporArmado = null; $('c-repor').textContent = 'Repor valores do código'; }, 4000);
+      return;
+    }
+    clearTimeout(reporArmado); reporArmado = null;
+    $('c-repor').textContent = 'Repor valores do código';
+    enviar('calib/cmd', 'REPOR');
+  });
+  function renderCalib() {
+    const d = est.tel || {}, c = est.cal;
+    const podeControlar = est.broker === 'ligado' && est.espOnline === true;
+    $('c-dist').textContent = fmt(d.dist, 1);
+    $('c-nivel').textContent = fmt(d.nivel, 0);
+    $('c-vazio').textContent = fmt(c.vazio, 1);
+    $('c-cheio').textContent = fmt(c.cheio, 1);
+    $('c-vol').textContent = fmt(est.volTotal, 1);
+    ['c-tara-vazio', 'c-tara-cheio', 'c-repor'].forEach((id) => { $(id).disabled = !podeControlar || c.aMedir; });
+    const el = $('c-estado');
+    if (!podeControlar) { el.textContent = 'O ESP32 tem de estar ligado para calibrar.'; el.className = 'cal-estado erro'; }
+    else if (c.aMedir) { el.textContent = (c.tara || 'A medir...') + ' Não mexas na água.'; el.className = 'cal-estado medir'; }
+    else { el.textContent = c.tara || ''; el.className = 'cal-estado' + (!c.tara ? '' : /^(Tara falhou|Tara recusada)/.test(c.tara) ? ' erro' : ' ok'); }
+    $('cal-resumo').textContent = c.vazio === null || c.cheio === null ? 'Calibração: --'
+      : `Vazio a ${fmt(c.vazio, 1)} cm e cheio a ${fmt(c.cheio, 1)} cm do sensor.`;
+  }
   // Automático = AUTO (padrão 90/20), FAIXA (limites escolhidos) ou ALVO (um nível). Manual = só o botão.
   const PADRAO_LIGA = 90, PADRAO_DESLIGA = 20, PADRAO_ALVO = 90;
   const automatico = () => est.modo !== null && est.modo !== 'MANUAL';
@@ -805,7 +889,8 @@
     Object.assign(arr, { painel: false, forcar: false, jaOnline: false, inicio: Date.now(), brokerOk: 0, brokerLigou: 0 });
   }
   function reiniciarEstado() {
-    Object.assign(est, { espOnline: null, bomba: null, modo: null, motivo: '', aviso: '', alvo: null, tel: null, ultimaTel: 0, pendente: null });
+    Object.assign(est, { espOnline: null, bomba: null, modo: null, motivo: '', aviso: '', alvo: null, tel: null, ultimaTel: 0, pendente: null,
+                          cal: { vazio: null, cheio: null, tara: null, aMedir: false } });
     ultimoAlarme = '';
     limparGraficos();
   }
@@ -882,10 +967,13 @@
     est.broker = 'ligado';
     reiniciarArranque();
     arr.brokerLigou = Date.now();
-    const MIN = 5, ALERTA = 95, HIST = 3, VOL = 14, ALT = 18;
+    const MIN = 5, ALERTA = 95, HIST = 3, VOL = 9.6;
     const ENTRA = 0.45, SAI = 1.6;                     // % por segundo: água a entrar e bomba a esvaziar
     const sim = { nivel: 72, temp: 21.2, bomba: false, modo: 'AUTO', motivo: 'Arranque do sistema', aviso: '',
-                  faixa: [90, 20], alvo: 50, inicio: Date.now(), offline: true };
+                  faixa: [90, 20], alvo: 50, inicio: Date.now(), offline: true,
+                  vazio: 16.6, cheio: 2.1, tara: '', aMedir: false };
+    const alt = () => sim.vazio - sim.cheio;
+    const distSim = () => sim.cheio + alt() * (1 - sim.nivel / 100) + (Math.random() - .5) * .3;
     const meu = {};
     const emitir = (sub, v) => setTimeout(() => {
       if (transporte === meu) receber(T(sub), typeof v === 'string' ? v : JSON.stringify(v));
@@ -894,7 +982,8 @@
     const estadoSim = () => {
       const [l, d] = lims();
       return { bomba: sim.bomba, modo: sim.modo, motivo: sim.motivo, aviso: sim.aviso, ligar: l, desligar: d,
-               alvo: sim.modo === 'ALVO' ? sim.alvo : null, minimo: MIN, alerta: ALERTA, tempoMaxMin: 15, volTotal: VOL, altTotal: ALT };
+               alvo: sim.modo === 'ALVO' ? sim.alvo : null, minimo: MIN, alerta: ALERTA, tempoMaxMin: 15, volTotal: VOL,
+               altTotal: +alt().toFixed(1), distVazio: sim.vazio, distCheio: sim.cheio, tara: sim.tara, aMedir: sim.aMedir };
     };
     const definir = (on, motivo) => { sim.bomba = on; sim.motivo = motivo; };
     // Mesma lógica do firmware (a bomba só ESVAZIA)
@@ -914,8 +1003,8 @@
       const d = lims()[1];
       const eta = sim.bomba && sim.nivel > d ? Math.round((sim.nivel - d) / (SAI - ENTRA)) : null;
       emitir('telemetria', {
-        nivel: +sim.nivel.toFixed(1), dist: +(5 + ALT * (1 - sim.nivel / 100)).toFixed(1),
-        altura: +(sim.nivel / 100 * ALT).toFixed(1), litros: +(sim.nivel / 100 * VOL).toFixed(2),
+        nivel: +sim.nivel.toFixed(1), dist: +distSim().toFixed(1),
+        altura: +(sim.nivel / 100 * alt()).toFixed(1), litros: +(sim.nivel / 100 * VOL).toFixed(2),
         temp: +sim.temp.toFixed(1), bomba: sim.bomba, modo: sim.modo,
         taxa: sim.bomba ? +((SAI - ENTRA) * 60).toFixed(1) : null, eta,
         alarme: sim.nivel >= ALERTA ? 'Risco de transbordar' : sim.nivel <= MIN ? 'Tanque quase vazio' : '',
@@ -950,6 +1039,28 @@
           const a = parseFloat(p[1]);
           if (isNaN(a) || a < MIN || a > 100 - HIST) sim.aviso = `Alvo inválido: escolhe entre ${MIN} % e ${100 - HIST} %`;
           else { sim.alvo = a; mudarModo('ALVO'); }
+        }
+      } else if (t === T('calib/cmd')) {
+        // Tara simulada: mede a distância atual durante 2 s
+        if (m === 'REPOR') { sim.vazio = 16.6; sim.cheio = 2.1; sim.tara = 'Calibração reposta: valores do Configuracao.h'; }
+        else if ((m === 'VAZIO' || m === 'CHEIO') && !sim.aMedir) {
+          const qual = m === 'VAZIO' ? 'vazio' : 'cheio';
+          sim.aMedir = true; sim.tara = `A medir o ${qual}...`;
+          setTimeout(() => {
+            if (transporte !== meu) return;
+            const d = +distSim().toFixed(1);
+            const v = qual === 'vazio' ? d : sim.vazio, c = qual === 'cheio' ? d : sim.cheio;
+            sim.aMedir = false;
+            if (v - c < 3) sim.tara = `Tara recusada: mediu ${d} cm, mas o vazio tem de ficar pelo menos 3 cm mais longe do sensor do que o cheio.`;
+            else {
+              // Na demo o "nível real" passa a ser o que a tara diz (vazio = 0 %, cheio = 100 %)
+              sim.nivel = qual === 'vazio' ? 0 : 100;
+              sim.vazio = v; sim.cheio = c;
+              sim.tara = `${qual === 'vazio' ? 'Vazio' : 'Cheio'} calibrado: ${d} cm`;
+            }
+            emitir('estado', estadoSim());
+            passo();
+          }, 2000);
         }
       }
       emitir('estado', estadoSim());
@@ -1077,6 +1188,7 @@
     $('alerta').hidden = !alarme;
     $('alerta-txt').textContent = alarme;
 
+    renderCalib();
     renderArranque(agora);
   }
 
